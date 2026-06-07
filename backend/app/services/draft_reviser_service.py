@@ -142,7 +142,10 @@ def _collect_all_issues(continuity_report: dict[str, Any]) -> list[dict[str, Any
         "open_loop_misalignment",
         "style_violations",
     ):
-        for item in continuity_report.get(key, []):
+        items = continuity_report.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
             if isinstance(item, dict):
                 all_issues.append(item)
     return all_issues
