@@ -136,7 +136,7 @@ def _compute_vocabulary_diversity(text: str) -> float:
     AI text tends to have moderate vocabulary diversity — not too low (repetitive)
     and not too high (creative). We score middle-range diversity as more AI-like.
     """
-    chars = re.sub(r"[\s\n\r，。！？、：；""''（）【】《》\d]", "", text)
+    chars = re.sub(r"[\s\n\r，。！？、：；""''（）【】《》0-9]", "", text)
     if len(chars) < 100:
         return 0
     unique_ratio = len(set(chars)) / len(chars)

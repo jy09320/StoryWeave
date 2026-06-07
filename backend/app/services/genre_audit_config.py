@@ -148,7 +148,7 @@ _GENRE_KEYWORDS: dict[str, list[str]] = {
 def detect_genres(genres: list[str] | None, tropes: list[str] | None = None) -> list[str]:
     """Detect genre IDs from genre/trope strings."""
     if not genres and not tropes:
-        return []
+        return ["other"]
 
     all_text = " ".join(genres or []) + " " + " ".join(tropes or [])
     detected: list[str] = []
