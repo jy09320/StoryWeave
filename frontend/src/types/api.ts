@@ -293,6 +293,7 @@ export interface AIGeneratePayload {
   model_id?: string | null
   temperature?: number
   max_tokens?: number
+  revision_mode?: 'auto' | 'polish' | 'rewrite' | 'rework' | 'anti-detect' | 'spot-fix'
 }
 
 export interface AIContextPreviewSection {
@@ -373,12 +374,21 @@ export interface AITellIssue {
   suggestion: string
 }
 
+export interface AIGCDetectionResult {
+  ai_score: number
+  verdict: 'likely_human' | 'uncertain' | 'likely_ai'
+  features: Record<string, number>
+  summary: string
+}
+
 export interface AIContinuationGenerateResponse {
   final_content: string
   continuity_report: AIContinuationReport
+  aigc_detection?: AIGCDetectionResult
   revision_applied?: boolean
   revision_info?: {
     classification?: string
+    mode_used?: string
     original_score?: number
     revised_score?: number
     fixed_issues?: string[]

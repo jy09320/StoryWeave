@@ -10,12 +10,14 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import ChapterMemory, Project, ProjectStoryMemory
+from app.services.aigc_detector import analyze as detect_aigc
 from app.services.ai_service import ai_service
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.continuation_planner_service import continuation_planner_service
 from app.services.continuity_checker_service import continuity_checker_service
 from app.services.draft_observer_service import observe_and_update
 from app.services.draft_reviser_service import draft_reviser_service
+from app.services.genre_audit_config import detect_genres
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.style_analyzer_service import (
     analyze_chapters,
@@ -53,6 +55,7 @@ class ContinuationPipelineService:
         owner_id: str | None = None,
         debug: bool = False,
         progress_callback: ProgressCallback | None = None,
+        revision_mode: str | None = None,
     ) -> dict[str, Any]:
         request = {
             "project_id": project_id,
@@ -252,6 +255,10 @@ class ContinuationPipelineService:
         await self._emit_progress(progress_callback, trace=trace, step_key="checker", status=trace[-1]["status"])
 
         # === Auto-revision loop (audit → revise → re-audit) ===
+
+        # AIGC detection on the draft
+        aigc_result = detect_aigc(draft["content"])
+
         revision_applied = False
         revision_info: dict[str, Any] | None = None
         severity = continuity_report.get("severity", "low")
@@ -270,6 +277,7 @@ class ContinuationPipelineService:
                 draft_content=draft["content"],
                 continuity_report=continuity_report,
                 context_bundle=context_bundle,
+                mode=revision_mode or "auto",
             )
             revision_info = revision_result
             if revision_result.get("revision_applied") and revision_result.get("revised_content"):
@@ -392,6 +400,7 @@ class ContinuationPipelineService:
             "draft": draft if debug else {"used_sections": draft.get("used_sections", []), "generation_notes": draft.get("generation_notes", [])},
             "continuity_report": continuity_report,
             "final_content": draft["content"],
+            "aigc_detection": aigc_result,
             "revision_applied": revision_applied,
             "revision_info": revision_info,
             "warnings": warnings,

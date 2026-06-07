@@ -523,6 +523,7 @@ export function AppShell() {
   const [pipelineDebug, setPipelineDebug] = useState<AIContinuationDebugResponse | null>(null)
   const [pipelineResult, setPipelineResult] = useState<AIContinuationGenerateResponse | null>(null)
   const [useContinuationPipeline, setUseContinuationPipeline] = useState(false)
+  const [revisionMode, setRevisionMode] = useState<'auto' | 'polish' | 'rewrite' | 'rework' | 'anti-detect' | 'spot-fix'>('auto')
   const [isContextPreviewLoading, setIsContextPreviewLoading] = useState(false)
   const [isRetrievalPreviewLoading, setIsRetrievalPreviewLoading] = useState(false)
   const [isPipelineDebugLoading, setIsPipelineDebugLoading] = useState(false)
@@ -1249,6 +1250,7 @@ export function AppShell() {
       instruction: submittedInstruction,
       model_provider: runtimeSettingsQuery.data?.provider ?? null,
       model_id: selectedModelId || null,
+      revision_mode: useContinuationPipeline ? revisionMode : undefined,
     }
 
     try {
@@ -1750,6 +1752,25 @@ export function AppShell() {
                     <SelectItem value="pipeline">Pipeline</SelectItem>
                   </SelectContent>
                 </Select>
+                {useContinuationPipeline && (
+                  <Select
+                    value={revisionMode}
+                    onValueChange={(v) => setRevisionMode(v as typeof revisionMode)}
+                    disabled={aiState.isGenerating}
+                  >
+                    <SelectTrigger className="h-7 w-[80px] rounded-md border-none bg-muted px-2 text-[11px] text-muted-foreground shadow-none hover:bg-muted hover:text-foreground">
+                      <SelectValue placeholder="修订" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">自动</SelectItem>
+                      <SelectItem value="polish">润色</SelectItem>
+                      <SelectItem value="rewrite">改写</SelectItem>
+                      <SelectItem value="rework">重写</SelectItem>
+                      <SelectItem value="anti-detect">反检测</SelectItem>
+                      <SelectItem value="spot-fix">定点</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleOpenDiagnosticsCenter()}
@@ -1892,6 +1913,47 @@ export function AppShell() {
                   <span>修订已生成但未采纳（修订后质量未改善）</span>
                 </div>
               )}
+              {pipelineResult.aigc_detection && (() => {
+                const aigc = pipelineResult.aigc_detection
+                const scoreColor = aigc.verdict === 'likely_human' ? 'text-emerald-600' : aigc.verdict === 'likely_ai' ? 'text-rose-600' : 'text-amber-600'
+                const barColor = aigc.verdict === 'likely_human' ? 'bg-emerald-500' : aigc.verdict === 'likely_ai' ? 'bg-rose-500' : 'bg-amber-500'
+                const verdictLabel = aigc.verdict === 'likely_human' ? '较大概率为人类撰写' : aigc.verdict === 'likely_ai' ? '较大概率为 AI 生成' : '无法确定'
+                const featureLabels: Record<string, string> = {
+                  paragraph_uniformity: '段落等长',
+                  hedge_density: '套话密度',
+                  transition_repetition: '公式化转折',
+                  list_structure: '列表式结构',
+                  sentence_uniformity: '句式均匀',
+                  vocabulary_diversity: '词汇单一',
+                  opening_diversity: '开头重复',
+                }
+                const topFeatures = Object.entries(aigc.features)
+                  .sort(([, a], [, b]) => b - a)
+                  .slice(0, 4)
+                  .filter(([, v]) => v > 20)
+                return (
+                  <div className="rounded-xl border border-border bg-background px-4 py-4">
+                    <div className="mb-2 flex items-baseline gap-2">
+                      <span className="text-xs uppercase tracking-[0.18em] text-muted-foreground">AI 生成检测</span>
+                      <span className={`text-lg font-bold tabular-nums ${scoreColor}`}>{aigc.ai_score}</span>
+                      <span className="text-xs text-muted-foreground">/ 100</span>
+                      <span className={`text-xs ${scoreColor}`}>{verdictLabel}</span>
+                    </div>
+                    <div className="mb-3 h-1.5 w-full rounded-full bg-muted/40">
+                      <div className={`h-1.5 rounded-full transition-all ${barColor}`} style={{ width: `${aigc.ai_score}%` }} />
+                    </div>
+                    {topFeatures.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {topFeatures.map(([key, value]) => (
+                          <span key={key} className="rounded-full border border-border/60 bg-muted/20 px-2 py-0.5 text-[10px] text-foreground/70">
+                            {featureLabels[key] ?? key}: {value}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
                 <div>severity: {pipelineResult.continuity_report?.severity ?? 'unknown'}</div>
                 <div>score: {pipelineResult.continuity_report?.overall_score ?? '—'}</div>

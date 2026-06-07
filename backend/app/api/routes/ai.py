@@ -140,10 +140,14 @@ async def generate_with_continuation_pipeline(
         max_tokens=req.max_tokens,
         owner_id=current_user.id,
         debug=False,
+        revision_mode=req.revision_mode,
     )
     return AIContinuationGenerateResponse(
         final_content=result["final_content"],
         continuity_report=result["continuity_report"],
+        aigc_detection=result.get("aigc_detection"),
+        revision_applied=result.get("revision_applied", False),
+        revision_info=result.get("revision_info"),
         warnings=result["warnings"],
         fallbacks=result["fallbacks"],
         trace=result["trace"],
@@ -177,10 +181,14 @@ async def stream_continuation_pipeline(
                 owner_id=current_user.id,
                 debug=False,
                 progress_callback=push_progress,
+                revision_mode=req.revision_mode,
             )
             response_payload = AIContinuationGenerateResponse(
                 final_content=result["final_content"],
                 continuity_report=result["continuity_report"],
+                aigc_detection=result.get("aigc_detection"),
+                revision_applied=result.get("revision_applied", False),
+                revision_info=result.get("revision_info"),
                 warnings=result["warnings"],
                 fallbacks=result["fallbacks"],
                 trace=result["trace"],
