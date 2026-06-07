@@ -14,6 +14,14 @@ from app.services.ai_service import ai_service
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.continuation_planner_service import continuation_planner_service
 from app.services.continuity_checker_service import continuity_checker_service
+from app.services.draft_observer_service import observe_and_update
+from app.services.draft_reviser_service import draft_reviser_service
+from app.services.post_write_normalizer import normalize as normalize_draft
+from app.services.style_analyzer_service import (
+    analyze_chapters,
+    format_dialogue_fingerprints_for_prompt,
+    format_style_profile_for_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +251,76 @@ class ContinuationPipelineService:
         )
         await self._emit_progress(progress_callback, trace=trace, step_key="checker", status=trace[-1]["status"])
 
+        # === Auto-revision loop (audit → revise → re-audit) ===
+        revision_applied = False
+        revision_info: dict[str, Any] | None = None
+        severity = continuity_report.get("severity", "low")
+        if severity in ("medium", "high"):
+            reviser_started = perf_counter()
+            reviser_started_at = self._trace_timestamp()
+            await self._emit_progress(
+                progress_callback,
+                trace=self._build_running_trace(trace, step_key="reviser", label="自动修订", started_at=reviser_started_at),
+                step_key="reviser",
+                status="running",
+            )
+            revision_result = await draft_reviser_service.revise(
+                db,
+                request=request,
+                draft_content=draft["content"],
+                continuity_report=continuity_report,
+                context_bundle=context_bundle,
+            )
+            revision_info = revision_result
+            if revision_result.get("revision_applied") and revision_result.get("revised_content"):
+                # Re-run checker on revised content
+                revised_report = await continuity_checker_service.check(
+                    db,
+                    request=request,
+                    plan=plan,
+                    context_bundle=context_bundle,
+                    draft_content=revision_result["revised_content"],
+                )
+                revised_score = revised_report.get("overall_score")
+                original_score = revision_result.get("original_score")
+                # Only apply revision if it improved or didn't worsen
+                should_apply = True
+                if original_score is not None and revised_score is not None:
+                    should_apply = revised_score >= original_score
+                if revised_report.get("severity") == "high" and severity != "high":
+                    should_apply = False
+                if should_apply:
+                    draft["content"] = normalize_draft(revision_result["revised_content"])
+                    continuity_report = revised_report
+                    revision_applied = True
+                    revision_info["revised_score"] = revised_score
+                else:
+                    revision_info["revised_score"] = revised_score
+                    revision_info["revision_rejected"] = True
+
+            trace.append(
+                self._build_trace_step(
+                    step_key="reviser",
+                    label="自动修订",
+                    status="completed",
+                    started_at=reviser_started_at,
+                    finished_at=self._trace_timestamp(),
+                    duration_ms=self._elapsed_ms(reviser_started),
+                    input_summary={
+                        "severity": severity,
+                        "classification": revision_info.get("classification", "none"),
+                    },
+                    output_summary={
+                        "revision_applied": revision_applied,
+                        "original_score": revision_info.get("original_score"),
+                        "revised_score": revision_info.get("revised_score"),
+                        "fixed_count": len(revision_info.get("fixed_issues") or []),
+                    },
+                    payload_ref="revision",
+                )
+            )
+            await self._emit_progress(progress_callback, trace=trace, step_key="reviser", status=trace[-1]["status"])
+
         fallback_finished_at = self._trace_timestamp()
         trace.append(
             self._build_trace_step(
@@ -290,12 +368,32 @@ class ContinuationPipelineService:
 
         warnings = self._collect_warnings(continuity_report)
 
+        # === Observer: auto-extract facts from generated draft ===
+        if chapter_id and draft.get("content"):
+            try:
+                project = loaded_context.get("project")
+                known_names = [
+                    link.character.name
+                    for link in (getattr(project, "project_characters", None) or [])[:12]
+                    if link and link.character
+                ]
+                await observe_and_update(
+                    db,
+                    chapter_id=chapter_id,
+                    draft_content=draft["content"],
+                    known_character_names=known_names,
+                )
+            except Exception as exc:
+                logger.debug("Post-generation observation skipped: %s", exc)
+
         return {
             "plan": plan if debug else {"metadata": plan.get("metadata", {})},
             "context_bundle": context_bundle if debug else {"token_budget_report": context_bundle.get("token_budget_report", {})},
             "draft": draft if debug else {"used_sections": draft.get("used_sections", []), "generation_notes": draft.get("generation_notes", [])},
             "continuity_report": continuity_report,
             "final_content": draft["content"],
+            "revision_applied": revision_applied,
+            "revision_info": revision_info,
             "warnings": warnings,
             "fallbacks": fallbacks,
             "trace": trace,
@@ -303,6 +401,7 @@ class ContinuationPipelineService:
                 "planner_used": True,
                 "retriever_used": True,
                 "checker_used": True,
+                "reviser_used": revision_applied,
                 "debug": debug,
                 "trace_available": True,
             },
@@ -465,6 +564,7 @@ class ContinuationPipelineService:
             "character_context": self._serialize_character_context(project),
             "world_context": self._serialize_world_context(project),
             "query_terms": retrieval.get("query_terms", []),
+            "style_profile": self._build_style_profile(project, chapter, previous_chapter),
             "token_budget_report": self._build_token_budget_report(
                 project_summary=self._build_project_summary(project),
                 story_memory_summary=self._safe_text(story_memory.global_plot_summary) if story_memory else None,
@@ -522,7 +622,7 @@ class ContinuationPipelineService:
                 if inspect.isawaitable(result):
                     await result
 
-        content = "".join(chunks)
+        content = normalize_draft("".join(chunks))
         return {
             "content": content,
             "model_provider": request.get("model_provider") or "",
@@ -585,6 +685,17 @@ class ContinuationPipelineService:
             parts.append("首段结构硬约束：先写当前尾句之后立刻发生的动作、反应或观察，再推进到下一步线索。不要把视角拉回当前尾句之前的街头对话、铺内盘问或人物重新出场。")
         elif context_bundle.get("previous_tail_focus"):
             parts.append("首段结构硬约束：先写云缨承接上一章结尾后的动作或情绪，再写她朝城北货栈前进，之后才能切到货栈环境或新线索。不要一上来直接做全景场景介绍。")
+        # Inject style profile if available
+        style_profile = context_bundle.get("style_profile")
+        if style_profile:
+            style_text = format_style_profile_for_prompt(style_profile)
+            if style_text:
+                parts.append(f"风格约束（必须遵循）：{style_text}")
+            dialogue_fp = style_profile.get("dialogue_fingerprints")
+            if dialogue_fp:
+                dialogue_text = format_dialogue_fingerprints_for_prompt(dialogue_fp)
+                if dialogue_text:
+                    parts.append(dialogue_text)
         parts.append(f"用户任务：{user_instruction}")
         if chapter_title:
             parts.append(f"当前章节标题：{chapter_title}")
@@ -653,6 +764,33 @@ class ContinuationPipelineService:
         parts.append("用户输入正文：")
         parts.append(user_text)
         return "\n\n".join(part for part in parts if part)
+
+    def _build_style_profile(self, project: Project, chapter: Any, previous_chapter: Any) -> dict[str, Any] | None:
+        """Build a style profile from existing chapter texts."""
+        texts: list[str] = []
+        # Collect plain text from current and previous chapters
+        for ch in (chapter, previous_chapter):
+            if ch is not None:
+                text = self._safe_text(getattr(ch, "plain_text", None))
+                if text and len(text) > 200:
+                    texts.append(text)
+        # Also collect from other chapters in the project (up to 3 more)
+        for ch in (project.chapters or []):
+            if len(texts) >= 4:
+                break
+            ch_id = getattr(ch, "id", None)
+            existing_ids = {getattr(c, "id", None) for c in (chapter, previous_chapter) if c is not None}
+            if ch_id in existing_ids:
+                continue
+            text = self._safe_text(getattr(ch, "plain_text", None))
+            if text and len(text) > 200:
+                texts.append(text)
+        if not texts:
+            return None
+        try:
+            return analyze_chapters(texts)
+        except Exception:
+            return None
 
     def _serialize_recent_memory(self, memory: ChapterMemory) -> str:
         lines: list[str] = []
@@ -953,12 +1091,15 @@ class ContinuationPipelineService:
     def _summarize_continuity_report(self, continuity_report: dict[str, Any]) -> dict[str, Any]:
         return {
             "severity": continuity_report.get("severity") or "unknown",
+            "overall_score": continuity_report.get("overall_score"),
             "check_status": continuity_report.get("check_status") or "unknown",
             "timeline_conflicts": len(continuity_report.get("timeline_conflicts") or []),
             "character_conflicts": len(continuity_report.get("character_conflicts") or []),
             "world_rule_conflicts": len(continuity_report.get("world_rule_conflicts") or []),
             "knowledge_boundary_conflicts": len(continuity_report.get("knowledge_boundary_conflicts") or []),
             "open_loop_misalignment": len(continuity_report.get("open_loop_misalignment") or []),
+            "style_violations": len(continuity_report.get("style_violations") or []),
+            "ai_tell_issues": len(continuity_report.get("ai_tell_issues") or []),
         }
 
     def _collect_warnings(self, continuity_report: dict[str, Any]) -> list[str]:

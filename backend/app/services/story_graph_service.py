@@ -402,10 +402,25 @@ class StoryGraphService:
                 payload["last_seen_chapter_id"] = chapter.id
                 payload["last_seen_chapter_order"] = chapter.order_index
                 payload["mention_count"] += 1
-                payload["status"] = "resolved" if marker in resolved_labels else payload["status"]
+                if marker in resolved_labels:
+                    payload["status"] = "resolved"
                 payload["related_entities"] = self._merge_lists(payload["related_entities"], related_entities)
                 payload["description"] = self._prefer_longer_text(payload["description"], description)
                 payload["priority"] = self._prefer_loop_priority(payload["priority"], self._infer_loop_priority(description))
+
+        # Compute lifecycle status for unresolved loops
+        max_order = max((ch.order_index for _, ch in rows), default=0) if rows else 0
+        for payload in merged.values():
+            if payload["status"] == "resolved":
+                continue
+            chapters_since_last = max_order - payload["last_seen_chapter_order"]
+            mention_count = payload["mention_count"]
+            if chapters_since_last <= 1 and mention_count >= 2:
+                payload["status"] = "progressing"
+            elif mention_count >= 3 and chapters_since_last >= 2:
+                payload["status"] = "deferred"
+            else:
+                payload["status"] = "open"
 
         return [StoryOpenLoop(project_id=project_id, **payload) for payload in merged.values()]
 

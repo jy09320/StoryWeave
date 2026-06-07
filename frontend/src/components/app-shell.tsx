@@ -201,6 +201,12 @@ function summarizeTraceStep(step: AIContinuationTraceStep) {
     const severity = typeof summary.severity === 'string' ? summary.severity : 'unknown'
     return `连续性检查完成，风险等级 ${severity}`
   }
+  if (step.step_key === 'reviser') {
+    const applied = typeof summary.revision_applied === 'boolean' ? summary.revision_applied : false
+    return applied
+      ? `自动修订完成，评分 ${summary.original_score ?? '?'} → ${summary.revised_score ?? '?'}`
+      : '自动修订完成（未采纳）'
+  }
   if (step.step_key === 'fallback_decision') {
     const fallbackCount = typeof summary.fallback_count === 'number' ? summary.fallback_count : 0
     const warningCount = typeof summary.warning_count === 'number' ? summary.warning_count : 0
@@ -302,21 +308,74 @@ function renderStepDetail(step: AIContinuationTraceStep): React.ReactNode {
     const worldCount = typeof s.world_rule_conflicts === 'number' ? s.world_rule_conflicts : 0
     const kbCount = typeof s.knowledge_boundary_conflicts === 'number' ? s.knowledge_boundary_conflicts : 0
     const loopCount = typeof s.open_loop_misalignment === 'number' ? s.open_loop_misalignment : 0
+    const styleCount = typeof s.style_violations === 'number' ? s.style_violations : 0
+    const aiTellCount = typeof s.ai_tell_issues === 'number' ? s.ai_tell_issues : 0
+    const score = typeof s.overall_score === 'number' ? s.overall_score : null
     const items = [
       { label: '时间线冲突', count: tlCount },
       { label: '角色冲突', count: charCount },
       { label: '世界规则冲突', count: worldCount },
       { label: '知识边界冲突', count: kbCount },
       { label: '悬念错位', count: loopCount },
+      { label: '文风问题', count: styleCount },
+      { label: 'AI痕迹', count: aiTellCount },
     ].filter((i) => i.count > 0)
-    if (items.length === 0) return null
+    if (items.length === 0 && score === null) return null
     return (
-      <div className="mt-2 flex flex-wrap gap-2">
-        {items.map((i) => (
-          <span key={i.label} className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs text-amber-700">
-            {i.label} {i.count} 处
+      <div className="mt-2 space-y-1.5">
+        {score !== null && (
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-muted-foreground">质量评分</span>
+            <span className={clsx(
+              'font-bold tabular-nums',
+              score >= 85 ? 'text-emerald-600' : score >= 70 ? 'text-amber-600' : 'text-rose-600',
+            )}>{score}</span>
+            <span className="text-muted-foreground">/ 100</span>
+          </div>
+        )}
+        {items.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {items.map((i) => (
+              <span key={i.label} className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs text-amber-700">
+                {i.label} {i.count} 处
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (step.step_key === 'reviser') {
+    const applied = typeof s.revision_applied === 'boolean' ? s.revision_applied : false
+    const classification = typeof s.classification === 'string' ? s.classification : 'none'
+    const originalScore = typeof s.original_score === 'number' ? s.original_score : null
+    const revisedScore = typeof s.revised_score === 'number' ? s.revised_score : null
+    const fixedCount = typeof s.fixed_count === 'number' ? s.fixed_count : 0
+    return (
+      <div className="mt-2 space-y-1.5 text-xs">
+        <div className="flex items-center gap-2">
+          <span className={clsx(
+            'inline-block h-2 w-2 rounded-full',
+            applied ? 'bg-emerald-500' : 'bg-amber-500',
+          )} />
+          <span className="text-foreground/80">
+            {applied ? '修订已采纳' : '修订未采纳'}
           </span>
-        ))}
+          <span className="rounded-full bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground">
+            {classification}
+          </span>
+        </div>
+        {originalScore !== null && revisedScore !== null && (
+          <div className="text-muted-foreground">
+            评分: {originalScore} → {revisedScore}
+            {revisedScore > originalScore && <span className="ml-1 text-emerald-600">↑{revisedScore - originalScore}</span>}
+            {revisedScore < originalScore && <span className="ml-1 text-rose-600">↓{originalScore - revisedScore}</span>}
+          </div>
+        )}
+        {fixedCount > 0 && (
+          <div className="text-muted-foreground">修复 {fixedCount} 个问题</div>
+        )}
       </div>
     )
   }
@@ -1812,12 +1871,123 @@ export function AppShell() {
               >
                 {pipelineResult.continuity_report?.summary || '未发现明显连续性风险。'}
               </div>
+              {pipelineResult.revision_applied && (
+                <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700">
+                  <span className="inline-block h-2 w-2 rounded-full bg-blue-500" />
+                  <span>已自动修订</span>
+                  {pipelineResult.revision_info?.original_score != null && pipelineResult.revision_info?.revised_score != null && (
+                    <span className="text-blue-600">
+                      评分 {pipelineResult.revision_info.original_score} → {pipelineResult.revision_info.revised_score}
+                    </span>
+                  )}
+                  {pipelineResult.revision_info?.classification && (
+                    <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px]">
+                      {pipelineResult.revision_info.classification}
+                    </span>
+                  )}
+                </div>
+              )}
+              {pipelineResult.revision_info?.revision_rejected && (
+                <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                  <span>修订已生成但未采纳（修订后质量未改善）</span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
                 <div>severity: {pipelineResult.continuity_report?.severity ?? 'unknown'}</div>
+                <div>score: {pipelineResult.continuity_report?.overall_score ?? '—'}</div>
                 <div>warnings: {pipelineResult.warnings.length}</div>
-                <div>fallbacks: {pipelineResult.fallbacks.length}</div>
-                <div>checker: {pipelineResult.metadata?.checker_used ? 'enabled' : 'unknown'}</div>
+                <div>reviser: {pipelineResult.metadata?.reviser_used ? 'applied' : '—'}</div>
               </div>
+              {(() => {
+                const cr = pipelineResult.continuity_report
+                if (!cr?.overall_score) return null
+                const score = cr.overall_score
+                const scoreColor = score >= 85 ? 'text-emerald-600' : score >= 70 ? 'text-amber-600' : 'text-rose-600'
+                const barColor = score >= 85 ? 'bg-emerald-500' : score >= 70 ? 'bg-amber-500' : 'bg-rose-500'
+                return (
+                  <div className="rounded-xl border border-border bg-background px-4 py-4">
+                    <div className="mb-3 flex items-baseline gap-2">
+                      <span className="text-xs uppercase tracking-[0.18em] text-muted-foreground">质量评分</span>
+                      <span className={`text-2xl font-bold tabular-nums ${scoreColor}`}>{score}</span>
+                      <span className="text-xs text-muted-foreground">/ 100</span>
+                    </div>
+                    <div className="mb-4 h-2 w-full rounded-full bg-muted/40">
+                      <div className={`h-2 rounded-full transition-all ${barColor}`} style={{ width: `${score}%` }} />
+                    </div>
+                    {(() => {
+                      const dims = [
+                        { label: '时间线/承接', items: cr.timeline_conflicts, color: 'bg-rose-400' },
+                        { label: '角色一致性', items: cr.character_conflicts, color: 'bg-orange-400' },
+                        { label: '世界规则', items: cr.world_rule_conflicts, color: 'bg-amber-400' },
+                        { label: '知识边界', items: cr.knowledge_boundary_conflicts, color: 'bg-yellow-400' },
+                        { label: '伏笔推进', items: cr.open_loop_misalignment, color: 'bg-lime-400' },
+                        { label: '文风/表达', items: cr.style_violations ?? [], color: 'bg-teal-400' },
+                        { label: 'AI痕迹', items: cr.ai_tell_issues ?? [], color: 'bg-cyan-400' },
+                      ].filter(d => d.items.length > 0)
+                      if (dims.length === 0) return null
+                      const maxCount = Math.max(...dims.map(d => d.items.length), 1)
+                      return (
+                        <div className="space-y-2">
+                          {dims.map(d => (
+                            <div key={d.label} className="flex items-center gap-2 text-xs">
+                              <span className="w-20 shrink-0 text-muted-foreground">{d.label}</span>
+                              <div className="h-2 flex-1 rounded-full bg-muted/30">
+                                <div className={`h-2 rounded-full ${d.color}`} style={{ width: `${Math.min(100, (d.items.length / maxCount) * 100)}%` }} />
+                              </div>
+                              <span className="w-6 text-right tabular-nums text-foreground/70">{d.items.length}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                )
+              })()}
+              {(() => {
+                const issues = pipelineResult.continuity_report?.ai_tell_issues ?? []
+                if (issues.length === 0) return null
+                return (
+                  <div className="rounded-xl border border-border bg-background px-4 py-4">
+                    <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted-foreground">AI 痕迹检测</div>
+                    <div className="space-y-2">
+                      {issues.map((item, idx) => (
+                        <div key={idx} className="rounded-lg border border-border/60 bg-muted/15 px-3 py-2">
+                          <div className="flex items-center gap-2">
+                            <span className={clsx(
+                              'inline-block rounded-full px-2 py-0.5 text-[10px] font-medium',
+                              item.severity === 'warning' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700',
+                            )}>
+                              {item.severity}
+                            </span>
+                            <span className="text-sm font-medium text-foreground">{item.category}</span>
+                          </div>
+                          <p className="mt-1 text-xs leading-5 text-foreground/75">{item.description}</p>
+                          {item.suggestion && <p className="mt-1 text-xs leading-5 text-muted-foreground">💡 {item.suggestion}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
+              {(() => {
+                const violations = pipelineResult.continuity_report?.style_violations ?? []
+                if (violations.length === 0) return null
+                return (
+                  <div className="rounded-xl border border-border bg-background px-4 py-4">
+                    <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted-foreground">文风问题</div>
+                    <div className="space-y-2">
+                      {violations.map((item, idx) => (
+                        <div key={idx} className="rounded-lg border border-border/60 bg-muted/15 px-3 py-2">
+                          <div className="text-sm font-medium text-foreground">{item.issue}</div>
+                          <p className="mt-1 text-xs leading-5 text-foreground/75">{item.reason}</p>
+                          {item.evidence && <p className="mt-1 text-xs leading-5 text-muted-foreground">证据: {item.evidence}</p>}
+                          {item.suggestion && <p className="mt-1 text-xs leading-5 text-muted-foreground">💡 {item.suggestion}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
               {pipelineResult.warnings.length > 0 ? (
                 <div className="rounded-xl border border-border bg-background px-4 py-4">
                   <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted-foreground">Warnings</div>
@@ -1842,12 +2012,52 @@ export function AppShell() {
                   </div>
                 </div>
               ) : null}
-              <div className="rounded-xl border border-border bg-background px-4 py-4">
-                <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted-foreground">Continuity Report</div>
-                <pre className="whitespace-pre-wrap break-words text-sm leading-7 text-foreground">
+              {(() => {
+                const cr = pipelineResult.continuity_report
+                const categories = [
+                  { label: '时间线/承接', items: cr?.timeline_conflicts ?? [] },
+                  { label: '角色一致性', items: cr?.character_conflicts ?? [] },
+                  { label: '世界规则', items: cr?.world_rule_conflicts ?? [] },
+                  { label: '知识边界', items: cr?.knowledge_boundary_conflicts ?? [] },
+                  { label: '伏笔推进', items: cr?.open_loop_misalignment ?? [] },
+                ].filter(c => c.items.length > 0)
+                if (categories.length === 0 && !(cr?.style_violations?.length) && !(cr?.ai_tell_issues?.length)) {
+                  return (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm text-emerald-700">
+                      未发现明显连续性风险。
+                    </div>
+                  )
+                }
+                if (categories.length === 0) return null
+                return (
+                  <div className="rounded-xl border border-border bg-background px-4 py-4">
+                    <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted-foreground">连续性问题</div>
+                    <div className="space-y-3">
+                      {categories.map(cat => (
+                        <div key={cat.label}>
+                          <div className="mb-1 text-xs font-medium text-foreground/80">{cat.label} ({cat.items.length})</div>
+                          <div className="space-y-1.5">
+                            {cat.items.map((item, idx) => (
+                              <div key={idx} className="rounded-lg border border-border/60 bg-muted/15 px-3 py-2">
+                                <div className="text-sm font-medium text-foreground">{item.issue}</div>
+                                <p className="mt-0.5 text-xs leading-5 text-foreground/75">{item.reason}</p>
+                                {item.evidence && <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">证据: {item.evidence}</p>}
+                                {item.suggestion && <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">💡 {item.suggestion}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
+              <details className="rounded-xl border border-border bg-background px-4 py-4">
+                <summary className="cursor-pointer text-xs uppercase tracking-[0.18em] text-muted-foreground select-none">原始报告 JSON</summary>
+                <pre className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-foreground">
                   {JSON.stringify(pipelineResult.continuity_report, null, 2)}
                 </pre>
-              </div>
+              </details>
             </div>
           ) : null}
 

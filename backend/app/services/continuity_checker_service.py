@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import statistics
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.ai_service import ai_service
+from app.services import ai_tell_detector
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,7 @@ class ContinuityCheckerService:
         except Exception as exc:
             logger.warning("Continuity checker failed, using rule-based report only: %s", exc)
             base_report["check_status"] = "skipped"
+            base_report["overall_score"] = self._compute_score(base_report)
             return base_report
 
         try:
@@ -88,6 +91,7 @@ class ContinuityCheckerService:
                 (raw or "")[:400],
             )
             base_report["check_status"] = "skipped"
+            base_report["overall_score"] = self._compute_score(base_report)
             return base_report
 
         normalized = self._normalize_report(payload)
@@ -108,6 +112,8 @@ class ContinuityCheckerService:
             "world_rule_conflicts": [],
             "knowledge_boundary_conflicts": [],
             "open_loop_misalignment": [],
+            "style_violations": [],
+            "ai_tell_issues": [],
             "evidence": [],
             "check_status": "completed",
         }
@@ -274,6 +280,20 @@ class ContinuityCheckerService:
                     }
                 )
 
+        # === Expanded rule-based checks (ported from InkOS) ===
+        self._check_surprise_markers(draft_content, report)
+        self._check_meta_narration(draft_content, report)
+        self._check_sermon_words(draft_content, report)
+        self._check_collective_shock(draft_content, report)
+        self._check_sentence_rhythm(draft_content, report)
+        self._check_cross_chapter_repetition(draft_content, context_bundle, report)
+
+        # === Long-span fatigue detection ===
+        self._check_long_span_fatigue(draft_content, context_bundle, report)
+
+        # === AI-tell detection (pure rule-based, no LLM) ===
+        report["ai_tell_issues"] = ai_tell_detector.analyze(draft_content)
+
         report["severity"] = self._compute_severity(report)
         if report["severity"] != "low":
             report["summary"] = "发现一些需要人工确认的连续性风险。"
@@ -323,6 +343,8 @@ class ContinuityCheckerService:
             "world_rule_conflicts": self._normalize_issue_list(payload.get("world_rule_conflicts")),
             "knowledge_boundary_conflicts": self._normalize_issue_list(payload.get("knowledge_boundary_conflicts")),
             "open_loop_misalignment": self._normalize_issue_list(payload.get("open_loop_misalignment")),
+            "style_violations": self._normalize_issue_list(payload.get("style_violations")),
+            "ai_tell_issues": [],
             "evidence": [],
             "check_status": "completed",
         }
@@ -337,8 +359,12 @@ class ContinuityCheckerService:
             "open_loop_misalignment",
         ):
             merged[key] = [*base_report.get(key, []), *llm_report.get(key, [])]
+        # style_violations and ai_tell_issues come only from rule-based checks
+        merged["style_violations"] = base_report.get("style_violations", [])
+        merged["ai_tell_issues"] = base_report.get("ai_tell_issues", [])
 
         merged["severity"] = self._compute_severity(merged, fallback=llm_report.get("severity"))
+        merged["overall_score"] = self._compute_score(merged)
         merged["summary"] = self._compose_summary(
             report=merged,
             llm_summary=llm_report.get("summary"),
@@ -369,6 +395,10 @@ class ContinuityCheckerService:
             labels.append("知识边界")
         if report.get("open_loop_misalignment"):
             labels.append("伏笔推进")
+        if report.get("style_violations"):
+            labels.append("文风/表达")
+        if report.get("ai_tell_issues"):
+            labels.append("AI痕迹")
 
         lead_issue = None
         for key in (
@@ -515,6 +545,7 @@ class ContinuityCheckerService:
             + len(report.get("character_conflicts", []))
             + len(report.get("knowledge_boundary_conflicts", []))
             + len(report.get("open_loop_misalignment", []))
+            + len(report.get("style_violations", []))
         )
         if high_signal >= 2 or (high_signal >= 1 and medium_signal >= 2):
             return "high"
@@ -708,6 +739,236 @@ class ContinuityCheckerService:
             if any(term in window for term in identity_terms) and any(term in window for term in copula_terms):
                 return True
         return False
+
+    # === Expanded rule-based checks (ported from InkOS post-write-validator) ===
+
+    _SURPRISE_MARKERS = ("仿佛", "忽然", "竟然", "猛地", "猛然", "不禁", "宛如")
+
+    def _check_surprise_markers(self, content: str, report: dict[str, Any]) -> None:
+        """Flag excessive surprise/awe markers — an AI writing crutch."""
+        hits = [m for m in self._SURPRISE_MARKERS if content.count(m) > 0]
+        total = sum(content.count(m) for m in self._SURPRISE_MARKERS)
+        if total > 2:
+            report["style_violations"].append({
+                "issue": "惊讶词过频",
+                "reason": f"检测到{total}处惊讶/感叹词（{'、'.join(hits)}），AI倾向于用这类词制造虚假张力。",
+                "evidence": self._clip_text("、".join(f"{m}×{content.count(m)}" for m in hits if content.count(m) > 0), limit=120) or "",
+                "suggestion": "用具体动作、感官细节或角色反应替代惊讶词，让读者自己感受冲击。",
+            })
+
+    _META_NARRATION_PATTERNS: list[re.Pattern[str]] = [
+        re.compile(r"到(?:了)?(?:这里|这一步|此刻)[，,]?\s*(?:算是|终于|总算是)"),
+        re.compile(r"接(?:下来|着)[，,]?\s*(?:就是|将会|即将|要)"),
+        re.compile(r"(?:故事|剧情|事情)(?:到(?:了)?(?:这里|这一步)|发展到(?:这|此))"),
+        re.compile(r"这(?:一|次|一刻)(?:让|使得|令)(?:他|她|他们|她们|众人)"),
+    ]
+
+    def _check_meta_narration(self, content: str, report: dict[str, Any]) -> None:
+        """Detect meta-narration patterns — author asides leaking into prose."""
+        hits = []
+        for pat in self._META_NARRATION_PATTERNS:
+            found = pat.findall(content)
+            if found:
+                hits.extend(found[:2])
+        if hits:
+            report["style_violations"].append({
+                "issue": "元叙述泄漏",
+                "reason": "正文中出现了作者视角的概括性叙述（如'到这里算是'、'接下来就是'），破坏了沉浸感。",
+                "evidence": self._clip_text("、".join(hits[:4]), limit=120) or "",
+                "suggestion": "删除元叙述句，用角色的具体行动、感受或对话替代。",
+            })
+
+    _SERMON_WORDS = ("显然", "毋庸置疑", "不言而喻", "众所周知", "不难看出", "毫无疑问", "显而易见")
+
+    def _check_sermon_words(self, content: str, report: dict[str, Any]) -> None:
+        """Detect sermon/preachy words — AI telling instead of showing."""
+        hits = [w for w in self._SERMON_WORDS if w in content]
+        if hits:
+            report["style_violations"].append({
+                "issue": "说教词",
+                "reason": f"正文中使用了说教性词汇（{'、'.join(hits)}），AI倾向于直接下结论而非通过情节展示。",
+                "evidence": self._clip_text("、".join(hits), limit=120) or "",
+                "suggestion": "用角色行为、对话或场景细节来暗示，让读者自己得出结论。",
+            })
+
+    _COLLECTIVE_SHOCK_PATTERNS: list[re.Pattern[str]] = [
+        re.compile(r"(?:全场|众人|所有人|在场(?:的?人|所有人))(?:都?)?(?:震惊|惊呼|哗然|倒吸一口?凉气|目瞪口呆|鸦雀无声)"),
+        re.compile(r"(?:一时间|顿时|霎时)(?:全场|整个|所有)(?:人|观众|宾客)"),
+    ]
+
+    def _check_collective_shock(self, content: str, report: dict[str, Any]) -> None:
+        """Detect collective shock clichés — a common AI-generated pattern."""
+        hits = []
+        for pat in self._COLLECTIVE_SHOCK_PATTERNS:
+            found = pat.findall(content)
+            if found:
+                hits.extend(found[:2])
+        if hits:
+            report["style_violations"].append({
+                "issue": "群像震惊套路",
+                "reason": "正文中出现'全场震惊'式的群像反应套路，这是AI生成文本的高频模式。",
+                "evidence": self._clip_text("、".join(hits[:3]), limit=120) or "",
+                "suggestion": "用一个具体角色的反应来替代群像震惊（如：'老陈的烟掉在裤子上，烫得他跳起来'）。",
+            })
+
+    def _check_sentence_rhythm(self, content: str, report: dict[str, Any]) -> None:
+        """Detect monotonous sentence rhythm — consecutive similar-length sentences."""
+        sentences = [
+            s.strip()
+            for s in re.split(r"[。！？\n]", content)
+            if len(s.strip()) > 2
+        ]
+        if len(sentences) < 6:
+            return
+        lengths = [len(s) for s in sentences]
+        # Check sliding windows of 6 sentences for low variance
+        for i in range(len(lengths) - 5):
+            window = lengths[i:i + 6]
+            if all(l > 0 for l in window):
+                mean = sum(window) / len(window)
+                if mean > 10:
+                    cv = (statistics.stdev(window) / mean) if mean > 0 else 1
+                    if cv < 0.2:
+                        report["style_violations"].append({
+                            "issue": "句式节奏单调",
+                            "reason": f"第{i+1}-{i+6}句的长度变异系数仅{cv:.3f}，连续6句节奏几乎相同，呈现AI生成的均匀感。",
+                            "evidence": self._clip_text("".join(sentences[i:i+2]), limit=100) or "",
+                            "suggestion": "穿插长短句：用一个极短的冲击句打断节奏，或用一个长句展开描写。",
+                        })
+                        break  # Only report once
+
+    def _check_long_span_fatigue(
+        self, content: str, context_bundle: dict[str, Any], report: dict[str, Any]
+    ) -> None:
+        """Detect fatigue patterns over long spans — repeated emotional states,
+        stagnant scene types, or unresolved tensions that haven't evolved."""
+        recent_memories = context_bundle.get("recent_memories") or []
+        if len(recent_memories) < 3:
+            return
+
+        # Check if the same emotion/state words appear in all recent memories
+        emotion_words = ("不安", "疑惑", "紧张", "焦虑", "担心", "怀疑", "恐惧", "困惑")
+        emotion_counts: dict[str, int] = {}
+        for mem in recent_memories:
+            if not isinstance(mem, str):
+                continue
+            for word in emotion_words:
+                if word in mem:
+                    emotion_counts[word] = emotion_counts.get(word, 0) + 1
+
+        # If any emotion appears in 3+ consecutive memories, flag it
+        stale_emotions = [
+            word for word, count in emotion_counts.items()
+            if count >= min(3, len(recent_memories))
+        ]
+        if stale_emotions:
+            report["style_violations"].append({
+                "issue": "情绪状态停滞",
+                "reason": f"近{len(recent_memories)}章记忆中反复出现相同情绪（{'、'.join(stale_emotions)}），角色情感弧线可能陷入循环。",
+                "evidence": self._clip_text("、".join(stale_emotions), limit=100) or "",
+                "suggestion": "推动角色情感变化：通过事件或对话打破情绪循环，让角色成长或转变。",
+            })
+
+        # Check if scene type is stagnant (same location/setting across memories)
+        location_pattern = re.compile(r"(?:在|到|来到|进入|回到)([一-鿿]{2,6})")
+        locations: list[str] = []
+        for mem in recent_memories:
+            if not isinstance(mem, str):
+                continue
+            matches = location_pattern.findall(mem)
+            locations.extend(matches)
+
+        if len(locations) >= 4:
+            from collections import Counter
+            loc_counts = Counter(locations)
+            most_common = loc_counts.most_common(1)
+            if most_common and most_common[0][1] >= len(recent_memories) - 1:
+                report["style_violations"].append({
+                    "issue": "场景类型停滞",
+                    "reason": f"近{len(recent_memories)}章记忆中反复出现相同场景（{most_common[0][0]}），场景变化不足。",
+                    "evidence": self._clip_text(f"{most_common[0][0]}×{most_common[0][1]}", limit=100) or "",
+                    "suggestion": "切换场景：让角色移动到新地点，或引入新的环境元素打破单调。",
+                })
+
+    def _check_cross_chapter_repetition(
+        self, content: str, context_bundle: dict[str, Any], report: dict[str, Any]
+    ) -> None:
+        """Detect sentences in draft that are near-duplicates of existing chapter content."""
+        if not content or len(content) < 100:
+            return
+
+        # Collect reference text from context bundle
+        ref_texts: list[str] = []
+        for key in ("current_chapter_tail", "previous_chapter_tail"):
+            text = self._safe_text(context_bundle.get(key))
+            if text:
+                ref_texts.append(text)
+        for chunk in (context_bundle.get("retrieved_chunks") or [])[:4]:
+            if isinstance(chunk, dict):
+                text = self._safe_text(chunk.get("content_short") or chunk.get("content"))
+                if text:
+                    ref_texts.append(text)
+
+        if not ref_texts:
+            return
+
+        # Split draft into sentences
+        draft_sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[。！？!?])", content)
+            if len(s.strip()) >= 8
+        ]
+
+        # Check for near-duplicate sentences (>= 70% term overlap)
+        repetitions: list[str] = []
+        ref_combined = " ".join(ref_texts)
+        for sentence in draft_sentences[:20]:  # Only check first 20 sentences
+            sentence_terms = self._extract_terms(sentence)
+            if len(sentence_terms) < 3:
+                continue
+            ref_terms = self._extract_terms(ref_combined)
+            overlap = len(sentence_terms & ref_terms)
+            if overlap >= max(3, int(len(sentence_terms) * 0.7)):
+                repetitions.append(sentence[:60])
+
+        if len(repetitions) >= 2:
+            report["style_violations"].append({
+                "issue": "跨章节重复句段",
+                "reason": f"检测到{len(repetitions)}句与历史章节高度相似的句子，AI倾向于复读已有内容。",
+                "evidence": self._clip_text("、".join(repetitions[:3]), limit=140) or "",
+                "suggestion": "用全新的表达重写这些句子，避免与历史章节雷同。",
+            })
+
+    def _compute_score(self, report: dict[str, Any]) -> int:
+        """Compute a 0-100 quality score from issue counts and severity."""
+        score = 100
+        # Deduct per issue category
+        for key in (
+            "timeline_conflicts",
+            "character_conflicts",
+            "world_rule_conflicts",
+            "knowledge_boundary_conflicts",
+            "open_loop_misalignment",
+        ):
+            for item in report.get(key, []):
+                if not isinstance(item, dict):
+                    continue
+                issue_text = self._safe_text(item.get("issue")) or ""
+                # Strong issues (not the generic "constraint not shown")
+                if key == "timeline_conflicts" and issue_text == "时间线约束未显式体现":
+                    score -= 2
+                else:
+                    score -= 5
+        # Style violations are lighter
+        for item in report.get("style_violations", []):
+            if isinstance(item, dict):
+                score -= 3
+        # AI-tell issues
+        for item in report.get("ai_tell_issues", []):
+            if isinstance(item, dict):
+                sev = item.get("severity", "info")
+                score -= 4 if sev == "warning" else 2
+        return max(0, min(100, score))
 
     def _safe_text(self, value: object) -> str | None:
         if not isinstance(value, str):

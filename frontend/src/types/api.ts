@@ -354,18 +354,36 @@ export interface AIContinuationIssue {
 export interface AIContinuationReport {
   severity: 'low' | 'medium' | 'high' | string
   summary: string
+  overall_score?: number
   timeline_conflicts: AIContinuationIssue[]
   character_conflicts: AIContinuationIssue[]
   world_rule_conflicts: AIContinuationIssue[]
   knowledge_boundary_conflicts: AIContinuationIssue[]
   open_loop_misalignment: AIContinuationIssue[]
+  style_violations?: AIContinuationIssue[]
+  ai_tell_issues?: AITellIssue[]
   evidence?: unknown[]
   check_status?: 'completed' | 'skipped' | 'failed' | string
+}
+
+export interface AITellIssue {
+  severity: 'warning' | 'info'
+  category: string
+  description: string
+  suggestion: string
 }
 
 export interface AIContinuationGenerateResponse {
   final_content: string
   continuity_report: AIContinuationReport
+  revision_applied?: boolean
+  revision_info?: {
+    classification?: string
+    original_score?: number
+    revised_score?: number
+    fixed_issues?: string[]
+    revision_rejected?: boolean
+  }
   warnings: string[]
   fallbacks: string[]
   trace: AIContinuationTraceStep[]
