@@ -10,9 +10,7 @@ node_modules/
 deploy/production/.env
 
 # Claude Code
-.claude/settings.json
-.claude/settings.local.json
-.claude/skills/
+.claude/
 .agents/
 skills-lock.json
 
