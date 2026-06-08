@@ -6,6 +6,8 @@ import type {
   AIContinuationTraceStep,
   AIRetrievalPreviewResponse,
   StoryQAResponse,
+  DoctorReport,
+  RoutingProfilesResponse,
 } from '@/types/api'
 import { apiClient } from '@/lib/api-client'
 
@@ -224,6 +226,17 @@ export async function deleteAIRuntimeConfig(configId: string) {
 
 export async function activateAIRuntimeConfig(configId: string) {
   const { data } = await apiClient.post<AIRuntimeConfig>(`/ai/runtime-settings/configs/${configId}/activate`)
+  return data
+}
+
+export async function runDoctor(configId?: string): Promise<DoctorReport> {
+  const params = configId ? { config_id: configId } : undefined
+  const { data } = await apiClient.post<DoctorReport>('/ai/runtime-settings/doctor', {}, { params, timeout: 60_000 })
+  return data
+}
+
+export async function listRoutingProfiles(): Promise<RoutingProfilesResponse> {
+  const { data } = await apiClient.get<RoutingProfilesResponse>('/ai/runtime-settings/routing-profiles')
   return data
 }
 
