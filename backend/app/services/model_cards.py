@@ -102,6 +102,62 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         temperature_range=(0.0, 2.0), default_temperature=0.7,
         writing_temperature=0.8, requires_api_key=False,
     ),
+    "google": ProviderPreset(
+        id="google", label="Google Gemini", base_url="https://generativelanguage.googleapis.com/v1beta",
+        api_format="gemini", temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "mistral": ProviderPreset(
+        id="mistral", label="Mistral", base_url="https://api.mistral.ai/v1",
+        temperature_range=(0.0, 1.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "groq": ProviderPreset(
+        id="groq", label="Groq", base_url="https://api.groq.com/openai/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "together": ProviderPreset(
+        id="together", label="Together AI", base_url="https://api.together.xyz/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "fireworks": ProviderPreset(
+        id="fireworks", label="Fireworks AI", base_url="https://api.fireworks.ai/inference/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "baidu": ProviderPreset(
+        id="baidu", label="百度文心", base_url="https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop",
+        temperature_range=(0.0, 1.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "spark": ProviderPreset(
+        id="spark", label="讯飞星火", base_url="https://spark-api-open.xf-yun.com/v1",
+        temperature_range=(0.0, 1.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "tongyi": ProviderPreset(
+        id="tongyi", label="阿里通义", base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "azure": ProviderPreset(
+        id="azure", label="Azure OpenAI", base_url="https://YOUR_RESOURCE.openai.azure.com",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "ppio": ProviderPreset(
+        id="ppio", label="PPIO", base_url="https://api.ppinfra.com/v3/openai",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "cohere": ProviderPreset(
+        id="cohere", label="Cohere", base_url="https://api.cohere.com/v2",
+        temperature_range=(0.0, 1.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "replicate": ProviderPreset(
+        id="replicate", label="Replicate", base_url="https://api.replicate.com/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "cloudflare": ProviderPreset(
+        id="cloudflare", label="Cloudflare Workers AI", base_url="https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT/ai/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
+    "xai": ProviderPreset(
+        id="xai", label="xAI (Grok)", base_url="https://api.x.ai/v1",
+        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
+    ),
 }
 
 
@@ -270,6 +326,10 @@ def guess_service_from_base_url(base_url: str | None) -> str | None:
         "openai": "openai", "anthropic": "anthropic", "bigmodel": "zhipu",
         "dashscope": "bailian", "minimax": "minimax", "siliconflow": "siliconflow",
         "openrouter": "openrouter", "ollama": "ollama",
+        "generativelanguage": "google", "mistral": "mistral", "groq": "groq",
+        "together.xyz": "together", "fireworks": "fireworks", "baidubce": "baidu",
+        "xf-yun": "spark", "ppinfra": "ppio", "cohere": "cohere",
+        "replicate": "replicate", "cloudflare": "cloudflare", "x.ai": "xai",
     }
     for hint, service in hints.items():
         if hint in url:

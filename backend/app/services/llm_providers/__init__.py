@@ -76,6 +76,19 @@ _OPENAI_COMPAT_IDS = (
     "siliconflow",
     "openrouter",
     "ollama",
+    "mistral",
+    "groq",
+    "together",
+    "fireworks",
+    "baidu",
+    "spark",
+    "tongyi",
+    "azure",
+    "ppio",
+    "cohere",
+    "replicate",
+    "cloudflare",
+    "xai",
 )
 
 for _pid in _OPENAI_COMPAT_IDS:

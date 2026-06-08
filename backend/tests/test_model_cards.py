@@ -136,11 +136,13 @@ class TestProviderPresets:
 
     def test_list_all_services(self):
         services = list_all_services()
-        assert len(services) >= 10
+        assert len(services) >= 24, f"Expected >= 24 presets, got {len(services)}"
         ids = [s.id for s in services]
         assert "openai" in ids
         assert "deepseek" in ids
         assert "anthropic" in ids
+        assert "google" in ids
+        assert "xai" in ids
 
     def test_list_models_for_service(self):
         models = list_models_for_service("deepseek")
