@@ -11,6 +11,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { readToolboxInputDraft, writeToolboxInputDraft } from '@/lib/ai-toolbox-context'
 import { readEditorRouteContext } from '@/lib/editor-route-context'
@@ -302,6 +303,9 @@ export function AIToolboxPage() {
   const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
   const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [isModelDialogOpen, setIsModelDialogOpen] = useState(false)
+  const [routingProfile, setRoutingProfile] = useState(() => {
+    try { return localStorage.getItem('storyweave.routing-profile') || 'balanced' } catch { return 'balanced' }
+  })
   const generationAbortRef = useRef<AbortController | null>(null)
 
   const selectedTemplate = useMemo(() => getTemplateById(selectedTemplateId), [selectedTemplateId])
@@ -473,6 +477,8 @@ export function AIToolboxPage() {
       model_provider: selectedProvider,
       model_id: selectedModelId,
       temperature: selectedTemplate.task === 'consistency' ? 0.4 : 0.8,
+      routing_profile: routingProfile === 'custom' ? undefined : routingProfile,
+      step_overrides: (() => { try { const raw = localStorage.getItem('storyweave.routing-overrides'); return raw ? JSON.parse(raw) : undefined } catch { return undefined } })(),
     }
 
     try {
@@ -808,6 +814,22 @@ export function AIToolboxPage() {
                 <span className="ml-1 font-medium text-foreground">
                   {selectedModelId ? `${selectedProvider} / ${selectedModelId}` : '未配置'}
                 </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">路由配置：</span>
+                <Select value={routingProfile} onValueChange={(v) => { setRoutingProfile(v); try { localStorage.setItem('storyweave.routing-profile', v) } catch {} }}>
+                  <SelectTrigger className="w-36 h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="balanced">均衡</SelectItem>
+                    <SelectItem value="cost_optimized">省钱优先</SelectItem>
+                    <SelectItem value="quality_first">质量优先</SelectItem>
+                    <SelectItem value="speed_first">速度优先</SelectItem>
+                    <SelectItem value="custom">自定义</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="flex flex-wrap gap-3">
