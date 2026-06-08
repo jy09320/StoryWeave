@@ -6,22 +6,14 @@ import {
   Robot,
   CheckCircle,
   Clock,
-  GlobeSimple,
   Spinner,
-  Question,
   Plus,
-  MagnifyingGlass,
-  Sparkle,
   Trash,
   Warning,
-  Users,
 } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
-import {
-  ProjectAssetAIPanel,
-  type ProjectAssetAIPanelState,
-} from '@/components/project-asset-ai-panel'
+import { UnifiedAssistantPanel } from '@/components/unified-assistant-panel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,31 +29,14 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { getCapabilityStatusMeta, matchAIRuntimeCapabilitySnapshot } from '@/lib/ai-runtime-capabilities'
 import {
   type ProjectAIWorkspaceDetailTab,
   type ProjectAIWorkspaceSession,
   type ProjectAIWorkspaceSessionState,
   useProjectAIWorkspaceStore,
 } from '@/lib/project-ai-workspace'
-import { queryClient } from '@/lib/query-client'
-import {
-  applyCharacterPatch,
-  analyzeCharacters,
-  analyzeWorldSetting,
-  applyWorldSettingPatch,
-  uploadProjectAssetFile,
-} from '@/services/project-asset-ai'
-import { getAIRuntimeSettings, listAIRuntimeModels, askStoryQA, type AIModelOption } from '@/services/ai'
 import { getProject } from '@/services/projects'
-import type {
-  AssetChatSSEDraftReadyEvent,
-  ProjectAssetAIMessage,
-  ProjectAssetAIType,
-  ProjectDetail,
-  CharacterActionItem,
-  WorldSettingPatch,
-} from '@/types/api'
+import type { ProjectDetail } from '@/types/api'
 
 type SessionTaskStatus = ProjectAIWorkspaceSessionState['taskStatus']
 
@@ -72,89 +47,18 @@ const tabOptions: Array<{ key: ProjectAIWorkspaceDetailTab; label: string }> = [
 ]
 
 function displaySessionTitle(session: ProjectAIWorkspaceSession) {
+  if (!session.assetType) {
+    return session.title || 'AI 助手'
+  }
   if (session.assetType === 'story_qa') {
     const title = session.title.replace(/^故事问答\s*\/\s*/, '').trim()
     return !title || title === '默认会话' ? '故事问答' : title
   }
   const title = session.title.replace(/^角色助手\s*\/\s*/, '').replace(/^世界观助手\s*\/\s*/, '').trim()
-
   if (!title || title === '默认会话') {
     return session.assetType === 'project_character' ? '角色助手' : '世界观助手'
   }
-
-  if (
-    session.assetType === 'world_setting' &&
-    ['世界规则', '势力', '地点', '时间线'].every((keyword) => title.includes(keyword))
-  ) {
-    return '世界观助手'
-  }
-
   return title
-}
-
-function stripToolMessages(messages: ProjectAssetAIMessage[]) {
-  return messages.filter((message) => message.role !== 'tool')
-}
-
-function buildWorldSettingResultMessage(params: {
-  userMessage: string
-  notes: string[]
-  patch: WorldSettingPatch
-  appliedSources: string[]
-}) {
-  const patchLines = [
-    params.patch.title?.trim() ? `标题：${params.patch.title.trim()}` : '',
-    params.patch.overview?.trim() ? `概览：${params.patch.overview.trim()}` : '',
-    params.patch.rules?.trim() ? `规则：${params.patch.rules.trim()}` : '',
-    params.patch.factions?.trim() ? `势力：${params.patch.factions.trim()}` : '',
-    params.patch.locations?.trim() ? `地点：${params.patch.locations.trim()}` : '',
-    params.patch.timeline?.trim() ? `时间线：${params.patch.timeline.trim()}` : '',
-    params.patch.extra_notes?.trim() ? `补充备注：${params.patch.extra_notes.trim()}` : '',
-  ].filter(Boolean)
-  const noteLines = params.notes.filter((item) => item.trim()).map((item) => `- ${item.trim()}`)
-  const sourceLine = params.appliedSources.length > 0 ? `参考来源：${params.appliedSources.join('、')}` : ''
-
-  return [
-    params.userMessage.trim() ? '我已根据你的要求整理出一版世界观设定草案。' : '我已整理出一版世界观设定草案。',
-    patchLines.length > 0 ? patchLines.join('\n') : '这次没有生成可写入的结构化字段，请调整指令后重试。',
-    noteLines.length > 0 ? `说明：\n${noteLines.join('\n')}` : '',
-    sourceLine,
-    patchLines.length > 0 ? '如果方向符合预期，可以直接应用写入。' : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-}
-
-function buildCharacterResultMessage(params: {
-  userMessage: string
-  notes: string[]
-  actions: CharacterActionItem[]
-}) {
-  const actionLines = params.actions.map((action, index) => {
-    const parts = [
-      `${index + 1}. ${action.action === 'create_and_attach' ? '新建并绑定角色' : '更新项目角色'}：${action.name}`,
-      action.role_label?.trim() ? `角色定位：${action.role_label.trim()}` : '',
-      action.summary?.trim() ? `摘要：${action.summary.trim()}` : '',
-      action.description?.trim() ? `描述：${action.description.trim()}` : '',
-      action.profile?.trim() ? `人物档案：${action.profile.trim()}` : '',
-      action.personality?.trim() ? `性格：${action.personality.trim()}` : '',
-      action.background?.trim() ? `背景：${action.background.trim()}` : '',
-      action.relationship_notes?.trim() ? `关系备注：${action.relationship_notes.trim()}` : '',
-      action.tags?.trim() ? `标签：${action.tags.trim()}` : '',
-    ].filter(Boolean)
-
-    return parts.join('\n')
-  })
-  const noteLines = params.notes.filter((item) => item.trim()).map((item) => `- ${item.trim()}`)
-
-  return [
-    params.userMessage.trim() ? '我已根据你的要求整理出一版角色建议草稿。' : '我已整理出一版角色建议草稿。',
-    actionLines.length > 0 ? actionLines.join('\n\n') : '这次没有生成可写入的角色动作，请调整指令后重试。',
-    noteLines.length > 0 ? `说明：\n${noteLines.join('\n')}` : '',
-    actionLines.length > 0 ? '如果这些建议符合预期，可以直接应用写入。' : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n')
 }
 
 function statusBadge(status: SessionTaskStatus) {
@@ -198,56 +102,17 @@ export function ProjectAIWorkspacePage() {
     staleTime: 60_000,
   })
 
-  const runtimeSettingsQuery = useQuery({
-    queryKey: ['ai-runtime-settings'],
-    queryFn: getAIRuntimeSettings,
-    staleTime: 60_000,
-  })
-
-  const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
-  const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [deleteSessionTarget, setDeleteSessionTarget] = useState<ProjectAIWorkspaceSession | null>(null)
-  const hasSavedRuntimeKey = Boolean(runtimeSettingsQuery.data?.api_key_masked)
-
-  async function handleLoadModels() {
-    if (isLoadingModels) return
-    try {
-      setIsLoadingModels(true)
-      const response = await listAIRuntimeModels()
-      setAvailableModels(response.models ?? [])
-      toast.success(`已加载 ${response.models?.length ?? 0} 个模型`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : '模型列表加载失败')
-    } finally {
-      setIsLoadingModels(false)
-    }
-  }
 
   const activeSession = useMemo(
     () => sessions.find((item) => item.id === activeSessionId) ?? sessions[0] ?? null,
     [activeSessionId, sessions],
   )
   const activeSessionState = activeSession ? sessionStateMap[activeSession.id] ?? null : null
-  const capabilitySnapshot = matchAIRuntimeCapabilitySnapshot(runtimeSettingsQuery.data)
-  const groupedSessions = useMemo(
-    () => ({
-      project_character: sessions.filter((item) => item.assetType === 'project_character'),
-      world_setting: sessions.filter((item) => item.assetType === 'world_setting'),
-      story_qa: sessions.filter((item) => item.assetType === 'story_qa'),
-    }),
-    [sessions],
-  )
   const project = projectQuery.data ?? null
 
-  function updateSessionState(
-    sessionId: string,
-    updater: (prev: ProjectAIWorkspaceSessionState) => ProjectAIWorkspaceSessionState,
-  ) {
-    actions.updateSessionState(sessionId, updater)
-  }
-
-  function handleCreateSession(assetType: ProjectAssetAIType) {
-    actions.createSession(assetType)
+  function handleCreateSession() {
+    actions.createSession()
     actions.setDetailTab('result')
   }
 
@@ -257,232 +122,6 @@ export function ProjectAIWorkspacePage() {
     actions.setDetailTab('task')
     toast.success('会话已删除')
     setDeleteSessionTarget(null)
-  }
-
-  async function handleUploadFile(session: ProjectAIWorkspaceSession, file: File) {
-    if (!projectId) {
-      return
-    }
-    updateSessionState(session.id, (prev) => ({ ...prev, isUploadingFile: true }))
-    try {
-      const result = await uploadProjectAssetFile(projectId, file)
-      updateSessionState(session.id, (prev) => ({
-        ...prev,
-        uploadedFiles: [...prev.uploadedFiles, { file_id: result.file_id, filename: result.filename }],
-        fileIds: [...prev.fileIds, result.file_id],
-        isUploadingFile: false,
-      }))
-      toast.success(`已上传：${result.filename}`)
-    } catch (error) {
-      updateSessionState(session.id, (prev) => ({ ...prev, isUploadingFile: false }))
-      toast.error(error instanceof Error ? error.message : '上传文件失败')
-    }
-  }
-
-  function handleDraftReady(sessionId: string, event: AssetChatSSEDraftReadyEvent) {
-    updateSessionState(sessionId, (prev) => ({
-      ...prev,
-      latestWorldPatch: event.asset_type === 'world_setting' ? event.patch : prev.latestWorldPatch,
-      latestCharacterActions: event.asset_type === 'project_character' ? event.actions : prev.latestCharacterActions,
-      notes: event.notes,
-      appliedSources: event.applied_sources ?? [],
-      taskStatus: 'done',
-      lastError: null,
-      updatedAt: new Date().toISOString(),
-    }))
-    actions.setDetailTab('result')
-  }
-
-  async function handleSendSession(session: ProjectAIWorkspaceSession) {
-    if (!projectId) {
-      return
-    }
-
-    const currentState = sessionStateMap[session.id]
-    const text = currentState.inputText.trim()
-
-    if (!text && currentState.fileIds.length === 0) {
-      toast.error('请先输入消息或上传文件')
-      return
-    }
-
-    // story_qa 只需要文本，不需要文件
-    if (session.assetType === 'story_qa' && !text) {
-      toast.error('请先输入你的问题')
-      return
-    }
-
-    if (currentState.streamingText !== null) {
-      return
-    }
-
-    const userMessage: ProjectAssetAIMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      content: text || `[已上传 ${currentState.fileIds.length} 个文件]`,
-    }
-
-    updateSessionState(session.id, (prev) => ({
-      ...prev,
-      messages: [...stripToolMessages(prev.messages), userMessage],
-      inputText: '',
-      streamingText: '',
-      taskStatus: 'running',
-      lastError: null,
-      updatedAt: new Date().toISOString(),
-    }))
-
-    let accumulatedText = ''
-    const selectedModelId = currentState.modelId.trim() || runtimeSettingsQuery.data?.model_id || null
-
-    try {
-      if (session.assetType === 'story_qa') {
-        const response = await askStoryQA({
-          project_id: projectId,
-          question: text,
-          model_id: selectedModelId,
-        })
-
-        accumulatedText = response.answer
-
-        updateSessionState(session.id, (prev) => ({
-          ...prev,
-          messages: [
-            ...stripToolMessages(prev.messages),
-            {
-              id: `ai-${Date.now()}`,
-              role: 'result',
-              content: accumulatedText,
-            },
-          ],
-          streamingText: null,
-          taskStatus: 'done',
-          lastError: null,
-          latestQASources: response.sources,
-          latestQAQueryTerms: response.query_terms,
-          updatedAt: new Date().toISOString(),
-        }))
-        actions.setDetailTab('result')
-        return
-      }
-
-      if (session.assetType === 'world_setting') {
-        const response = await analyzeWorldSetting(projectId, {
-          message: text,
-          guidance: currentState.guidance.trim() || null,
-          file_ids: currentState.fileIds,
-          model_id: selectedModelId,
-        })
-
-        handleDraftReady(session.id, {
-          type: 'draft_ready',
-          asset_type: 'world_setting',
-          patch: response.patch,
-          actions: null,
-          notes: response.notes,
-          applied_sources: response.applied_sources,
-        })
-
-        accumulatedText = buildWorldSettingResultMessage({
-          userMessage: text,
-          notes: response.notes,
-          patch: response.patch,
-          appliedSources: response.applied_sources,
-        })
-      } else {
-        const response = await analyzeCharacters(projectId, {
-          message: text,
-          guidance: currentState.guidance.trim() || null,
-          file_ids: currentState.fileIds,
-          model_id: selectedModelId,
-        })
-
-        handleDraftReady(session.id, {
-          type: 'draft_ready',
-          asset_type: 'project_character',
-          patch: null,
-          actions: response.actions,
-          notes: response.notes,
-        })
-
-        accumulatedText = buildCharacterResultMessage({
-          userMessage: text,
-          notes: response.notes,
-          actions: response.actions,
-        })
-      }
-
-      updateSessionState(session.id, (prev) => ({
-        ...prev,
-        messages: [
-          ...stripToolMessages(prev.messages),
-          {
-            id: `ai-${Date.now()}`,
-            role: 'result',
-            content: accumulatedText,
-          },
-        ],
-        streamingText: null,
-        taskStatus: 'done',
-        lastError: null,
-        updatedAt: new Date().toISOString(),
-      }))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '对话请求失败'
-      updateSessionState(session.id, (prev) => ({
-        ...prev,
-        messages: stripToolMessages(prev.messages),
-        streamingText: null,
-        taskStatus: 'failed',
-        lastError: message,
-        updatedAt: new Date().toISOString(),
-      }))
-      toast.error(message)
-    }
-  }
-
-  async function handleApplyCurrentResult() {
-    if (!projectId || !activeSession || !activeSessionState) {
-      return
-    }
-    updateSessionState(activeSession.id, (prev) => ({ ...prev, isApplying: true }))
-    try {
-      if (activeSession.assetType === 'world_setting') {
-        if (!activeSessionState.latestWorldPatch) {
-          updateSessionState(activeSession.id, (prev) => ({ ...prev, isApplying: false }))
-          toast.error('当前没有可写入的世界观结果')
-          return
-        }
-        const result = await applyWorldSettingPatch(projectId, { patch: activeSessionState.latestWorldPatch })
-        toast.success(result.world_setting_updated ? '世界观建议已写入项目' : '没有需要写入的变更')
-      } else {
-        if (!activeSessionState.latestCharacterActions?.length) {
-          updateSessionState(activeSession.id, (prev) => ({ ...prev, isApplying: false }))
-          toast.error('当前没有可写入的角色建议')
-          return
-        }
-        const result = await applyCharacterPatch(projectId, { actions: activeSessionState.latestCharacterActions })
-        toast.success(result.errors.length > 0 ? `已写入，另有 ${result.errors.length} 条需要人工处理` : '角色建议已写入项目')
-      }
-      await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
-      updateSessionState(activeSession.id, (prev) => ({
-        ...prev,
-        latestWorldPatch: activeSession.assetType === 'world_setting' ? null : prev.latestWorldPatch,
-        latestCharacterActions: activeSession.assetType === 'project_character' ? null : prev.latestCharacterActions,
-        notes:
-          activeSession.assetType === 'world_setting' || activeSession.assetType === 'project_character'
-            ? []
-            : prev.notes,
-        appliedSources:
-          activeSession.assetType === 'world_setting' || activeSession.assetType === 'project_character'
-            ? []
-            : prev.appliedSources,
-        isApplying: false,
-      }))
-    } catch (error) {
-      updateSessionState(activeSession.id, (prev) => ({ ...prev, isApplying: false }))
-      toast.error(error instanceof Error ? error.message : '应用写入失败')
-    }
   }
 
   const sectionRevealRef = useScrollReveal<HTMLElement>()
@@ -523,127 +162,25 @@ export function ProjectAIWorkspacePage() {
             </CardHeader>
             <CardContent className="min-h-0 flex-1 space-y-4 overflow-y-auto">
               <div ref={sessionListStaggerRef} className="space-y-4">
-              <SessionGroup
-                title="角色助手"
-                icon={Users}
-                sessions={groupedSessions.project_character}
-                activeSessionId={activeSessionId}
-                sessionStateMap={sessionStateMap}
-                onSelect={(sessionId) => actions.setActiveSessionId(sessionId)}
-                onCreate={() => handleCreateSession('project_character')}
-                onDelete={setDeleteSessionTarget}
-              />
-              <SessionGroup
-                title="世界观助手"
-                icon={GlobeSimple}
-                sessions={groupedSessions.world_setting}
-                activeSessionId={activeSessionId}
-                sessionStateMap={sessionStateMap}
-                onSelect={(sessionId) => actions.setActiveSessionId(sessionId)}
-                onCreate={() => handleCreateSession('world_setting')}
-                onDelete={setDeleteSessionTarget}
-              />
-              <SessionGroup
-                title="故事问答"
-                icon={Question}
-                sessions={groupedSessions.story_qa}
-                activeSessionId={activeSessionId}
-                sessionStateMap={sessionStateMap}
-                onSelect={(sessionId) => actions.setActiveSessionId(sessionId)}
-                onCreate={() => handleCreateSession('story_qa')}
-                onDelete={setDeleteSessionTarget}
-              />
+                <SessionGroup
+                  title="AI 助手"
+                  icon={Robot}
+                  sessions={sessions}
+                  activeSessionId={activeSessionId}
+                  sessionStateMap={sessionStateMap}
+                  onSelect={(sessionId) => actions.setActiveSessionId(sessionId)}
+                  onCreate={handleCreateSession}
+                  onDelete={setDeleteSessionTarget}
+                />
               </div>
             </CardContent>
           </Card>
         </aside>
 
         <div className="min-h-0 border-b border-border xl:border-b-0 xl:border-r">
-          {sessions.map((session) => {
-            const state = sessionStateMap[session.id]
-            const visible = session.id === activeSession?.id
-            const panelState: ProjectAssetAIPanelState = {
-              messages: state.messages,
-              streamingText: state.streamingText,
-              inputText: state.inputText,
-              guidance: state.guidance,
-            }
-
-            return (
-              <div key={session.id} className={visible ? 'flex h-full min-h-0 flex-col' : 'hidden'}>
-                <Card className="flex h-full min-h-0 flex-col rounded-none border-0 bg-transparent shadow-none">
-                  <CardHeader className="border-b border-border py-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <CardTitle className="text-xl text-foreground">{displaySessionTitle(session)}</CardTitle>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {capabilitySnapshot ? (
-                          <Badge
-                            variant="outline"
-                            className={getCapabilityStatusMeta(capabilitySnapshot.structured_output.status).className}
-                          >
-                            {capabilitySnapshot.structured_output.summary}
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="">
-                            能力未检测
-                          </Badge>
-                        )}
-                        <StatusPill status={state.taskStatus} />
-                      </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="min-h-0 flex-1 p-0">
-                    {session.assetType === 'story_qa' ? (
-                      <StoryQAPanel
-                        state={state}
-                        onInputChange={(text) => updateSessionState(session.id, (prev) => ({ ...prev, inputText: text }))}
-                        onSend={() => void handleSendSession(session)}
-                      />
-                    ) : (
-                    <div className="h-full min-h-0 [&>div]:rounded-none [&>div]:border-0">
-                      <ProjectAssetAIPanel
-                        projectId={project.id}
-                        assetType={session.assetType}
-                        sessionId={session.id}
-                        modelId={state.modelId || runtimeSettingsQuery.data?.model_id || null}
-                        availableModels={availableModels}
-                        isLoadingModels={isLoadingModels}
-                        hasSavedRuntimeKey={hasSavedRuntimeKey}
-                        onModelChange={(modelId) => updateSessionState(session.id, (prev) => ({ ...prev, modelId }))}
-                        onLoadModels={() => void handleLoadModels()}
-                        controlledState={panelState}
-                        onControlledStateChange={(updater) => {
-                          updateSessionState(session.id, (prev) => {
-                            const nextPanelState = updater({
-                              messages: prev.messages,
-                              streamingText: prev.streamingText,
-                              inputText: prev.inputText,
-                              guidance: prev.guidance,
-                            })
-                            return {
-                              ...prev,
-                              ...nextPanelState,
-                            }
-                          })
-                        }}
-                        onSendMessage={async () => await handleSendSession(session)}
-                        latestWorldPatch={state.latestWorldPatch}
-                        latestCharacterActions={state.latestCharacterActions}
-                        isApplying={state.isApplying}
-                        onFileUpload={async (file) => await handleUploadFile(session, file)}
-                        isUploadingFile={state.isUploadingFile}
-                        uploadedFiles={state.uploadedFiles}
-                        fileIds={state.fileIds}
-                      />
-                    </div>
-                    )}
-                  </CardContent>
-                </Card>
-              </div>
-            )
-          })}
+          {activeSession && (
+            <UnifiedAssistantPanel projectId={project.id} />
+          )}
         </div>
 
         <aside className="min-h-0 overflow-hidden bg-muted/10">
@@ -672,7 +209,6 @@ export function ProjectAIWorkspacePage() {
                 <ResultTab
                   session={activeSession}
                   state={activeSessionState}
-                  onApply={() => void handleApplyCurrentResult()}
                 />
               ) : null}
               {detailTab === 'context' ? <ContextTab project={project} /> : null}
@@ -717,7 +253,7 @@ function SessionGroup({
   onDelete,
 }: {
   title: string
-  icon: typeof Users
+  icon: typeof Robot
   sessions: ProjectAIWorkspaceSession[]
   activeSessionId: string | null
   sessionStateMap: Record<string, ProjectAIWorkspaceSessionState>
@@ -793,11 +329,9 @@ function StatusPill({ status, compact = false }: { status: SessionTaskStatus; co
 function ResultTab({
   session,
   state,
-  onApply,
 }: {
   session: ProjectAIWorkspaceSession | null
   state: ProjectAIWorkspaceSessionState | null
-  onApply: () => void
 }) {
   if (!session || !state) {
     return null
@@ -906,14 +440,6 @@ function ResultTab({
           </ul>
         </div>
       ) : null}
-
-      <Button
-        className="w-full disabled:bg-muted disabled:text-muted-foreground"
-        onClick={onApply}
-        disabled={state.isApplying || (!hasWorldResult && !hasCharacterResult)}
-      >
-        {state.isApplying ? '写入中...' : '应用写入'}
-      </Button>
     </div>
   )
 }
@@ -951,7 +477,7 @@ function TaskTab({
             {meta.label}
           </Badge>
           <Badge variant="outline" className="">
-            {session.assetType === 'project_character' ? '角色助手' : session.assetType === 'story_qa' ? '故事问答' : '世界观助手'}
+            {session.assetType === 'project_character' ? '角色助手' : session.assetType === 'story_qa' ? '故事问答' : session.assetType === 'world_setting' ? '世界观助手' : 'AI 助手'}
           </Badge>
         </div>
         <div className="mt-3 text-xs leading-5 text-muted-foreground">
@@ -978,101 +504,6 @@ function ContextBlock({ label, value }: { label: string; value: string }) {
     <div className="rounded-xl border border-border bg-muted/50 p-4">
       <div className="text-xs uppercase tracking-[0.18em] text-muted-foreground">{label}</div>
       <div className="mt-2 text-sm leading-6 text-foreground/85">{value}</div>
-    </div>
-  )
-}
-
-function StoryQAPanel({
-  state,
-  onInputChange,
-  onSend,
-}: {
-  state: ProjectAIWorkspaceSessionState
-  onInputChange: (text: string) => void
-  onSend: () => void
-}) {
-  const isLoading = state.taskStatus === 'running'
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* Message list */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
-        <div className="space-y-4">
-          {state.messages.map((msg) => {
-            if (msg.role === 'system') {
-              return (
-                <div key={msg.id} className="flex items-start gap-3 rounded-xl border border-border bg-muted/20 p-4">
-                  <MagnifyingGlass className="mt-0.5 size-4 shrink-0 text-primary" />
-                  <p className="whitespace-pre-line text-sm leading-6 text-muted-foreground">{msg.content}</p>
-                </div>
-              )
-            }
-            if (msg.role === 'user') {
-              return (
-                <div key={msg.id} className="flex justify-end">
-                  <div className="max-w-[85%] rounded-xl rounded-br-md bg-foreground/8 px-4 py-2.5 text-sm text-foreground">
-                    {msg.content}
-                  </div>
-                </div>
-              )
-            }
-            return (
-              <div key={msg.id} className="flex justify-start">
-                <div className="max-w-[90%] rounded-xl rounded-bl-md border border-border bg-card px-4 py-3">
-                  <div className="mb-2 flex items-center gap-1.5">
-                    <Sparkle className="size-3 text-primary" />
-                    <span className="text-[11px] font-medium text-primary/70">偶记</span>
-                  </div>
-                  <p className="whitespace-pre-line text-sm leading-7 text-foreground">{msg.content}</p>
-                </div>
-              </div>
-            )
-          })}
-          {isLoading ? (
-            <div className="flex justify-start">
-              <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-                <Spinner className="size-3.5 animate-spin text-primary" />
-                正在查询故事记忆…
-              </div>
-            </div>
-          ) : null}
-          {state.taskStatus === 'failed' && state.lastError ? (
-            <div className="flex justify-start">
-              <div className="max-w-[90%] rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-                {state.lastError}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Input */}
-      <div className="border-t border-border p-4">
-        <div className="relative">
-          <input
-            type="text"
-            value={state.inputText}
-            onChange={(e) => onInputChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !isLoading) {
-                e.preventDefault()
-                onSend()
-              }
-            }}
-            placeholder="问问你的故事：主角第一次出场在哪章？"
-            disabled={isLoading}
-            className="w-full rounded-xl border border-border bg-background py-2.5 pl-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40 focus:outline-none focus:ring-1 focus:ring-primary/30 disabled:opacity-50"
-          />
-          <button
-            type="button"
-            onClick={onSend}
-            disabled={isLoading || !state.inputText.trim()}
-            className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex size-8 items-center justify-center rounded-lg bg-primary text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
-          >
-            {isLoading ? <Spinner className="size-3.5 animate-spin" /> : <MagnifyingGlass className="size-3.5" />}
-          </button>
-        </div>
-      </div>
     </div>
   )
 }

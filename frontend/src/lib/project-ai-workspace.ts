@@ -10,7 +10,7 @@ import type {
 
 export interface ProjectAIWorkspaceSession {
   id: string
-  assetType: ProjectAssetAIType
+  assetType?: ProjectAssetAIType
   title: string
   createdAt: string
 }
@@ -55,10 +55,12 @@ function buildStorageKey(projectId: string) {
   return `storyweave.ai-workspace.${projectId}`
 }
 
-function buildWelcomeMessage(assetType: ProjectAssetAIType): ProjectAssetAIMessage {
+function buildWelcomeMessage(assetType?: ProjectAssetAIType): ProjectAssetAIMessage {
+  const idPrefix = assetType ?? 'unified'
+
   if (assetType === 'world_setting') {
     return {
-      id: `${assetType}-welcome`,
+      id: `${idPrefix}-welcome`,
       role: 'system',
       title: '世界观 AI 助手',
       content:
@@ -68,7 +70,7 @@ function buildWelcomeMessage(assetType: ProjectAssetAIType): ProjectAssetAIMessa
 
   if (assetType === 'story_qa') {
     return {
-      id: `${assetType}-welcome`,
+      id: `${idPrefix}-welcome`,
       role: 'system',
       title: '故事问答',
       content:
@@ -77,15 +79,15 @@ function buildWelcomeMessage(assetType: ProjectAssetAIType): ProjectAssetAIMessa
   }
 
   return {
-    id: `${assetType}-welcome`,
+    id: `${idPrefix}-welcome`,
     role: 'system',
-    title: '角色 AI 助手',
+    title: 'AI 助手',
     content:
-      '你好！我是角色 AI 助手，可以帮你从资料中识别角色、整理角色设定和关系。\n\n可以直接和我对话，描述你的角色，上传人物资料文档，我会生成结构化的角色建议供你确认。',
+      '你好！我是 AI 助手，可以帮你整理角色设定、完善世界观、创建章节，以及回答关于故事的各种问题。\n\n可以直接和我对话，描述你的需求，上传资料文档，我会帮你生成结构化的内容供你确认。',
   }
 }
 
-function createEmptySessionState(assetType: ProjectAssetAIType): ProjectAIWorkspaceSessionState {
+function createEmptySessionState(assetType?: ProjectAssetAIType): ProjectAIWorkspaceSessionState {
   return {
     messages: [buildWelcomeMessage(assetType)],
     streamingText: null,
@@ -112,21 +114,8 @@ export function buildDefaultAISessions(projectId: string): ProjectAIWorkspaceSes
   const now = new Date().toISOString()
   return [
     {
-      id: `${projectId}:project_character:default`,
-      assetType: 'project_character',
-      title: '默认会话',
-      createdAt: now,
-    },
-    {
-      id: `${projectId}:world_setting:default`,
-      assetType: 'world_setting',
-      title: '默认会话',
-      createdAt: now,
-    },
-    {
-      id: `${projectId}:story_qa:default`,
-      assetType: 'story_qa',
-      title: '默认会话',
+      id: `${projectId}:unified:default`,
+      title: 'AI 助手',
       createdAt: now,
     },
   ]
@@ -250,12 +239,11 @@ export function useProjectAIWorkspaceStore(projectId: string | undefined) {
           detailTab,
         }))
       },
-      createSession(assetType: ProjectAssetAIType) {
+      createSession(assetType?: ProjectAssetAIType) {
         updateStoreState(resolvedProjectId, (current) => {
-          const index = current.sessions.filter((item) => item.assetType === assetType).length + 1
+          const index = current.sessions.length + 1
           const nextSession: ProjectAIWorkspaceSession = {
-            id: `${resolvedProjectId}:${assetType}:${Date.now()}`,
-            assetType,
+            id: `${resolvedProjectId}:unified:${Date.now()}`,
             title: `会话 ${index}`,
             createdAt: new Date().toISOString(),
           }
