@@ -22,6 +22,7 @@ from app.services.genre_audit_config import detect_genres, get_genre_profile
 from app.services.llm_resilience import PartialResponseError
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.step_model_router import StepModelRouter
+from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 from app.services.style_analyzer_service import (
     analyze_chapters,
     format_dialogue_fingerprints_for_prompt,
@@ -162,7 +163,7 @@ class ContinuationPipelineService:
                 finished_at=concurrent_finished_at,
                 duration_ms=concurrent_duration_ms,
                 input_summary={
-                    "has_user_text": bool(self._safe_text(user_text)),
+                    "has_user_text": bool(safe_text(user_text)),
                     "instruction_length": len(user_instruction or ""),
                 },
                 output_summary=self._summarize_plan(plan),
@@ -194,7 +195,7 @@ class ContinuationPipelineService:
                 finished_at=self._trace_timestamp(),
                 duration_ms=retriever_total_ms,
                 input_summary={
-                    "writing_goal": self._clip_text(self._safe_text(plan.get("writing_goal")), limit=120),
+                    "writing_goal": clip_text(safe_text(plan.get("writing_goal")), limit=120),
                     "concurrent_with_planner": True,
                 },
                 output_summary=self._summarize_retrieval(retrieval),
@@ -580,7 +581,7 @@ class ContinuationPipelineService:
         chapter = loaded_context.get("chapter")
         previous_chapter = loaded_context.get("previous_chapter")
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
-        story_memory: ProjectStoryMemory | None = self._select_effective_story_memory(
+        story_memory: ProjectStoryMemory | None = select_effective_story_memory(
             loaded_context.get("story_memory"),
             chapter=chapter,
             previous_chapter=previous_chapter,
@@ -589,7 +590,7 @@ class ContinuationPipelineService:
         current_chapter_tail = self._build_current_chapter_tail(chapter)
         current_chapter_summary = self._build_current_chapter_summary(chapter)
         previous_chapter_tail_raw = (
-            self._clip_text(previous_chapter.plain_text[-1500:], limit=1500)
+            clip_text(previous_chapter.plain_text[-1500:], limit=1500)
             if previous_chapter and previous_chapter.plain_text
             else None
         )
@@ -597,8 +598,8 @@ class ContinuationPipelineService:
         previous_chapter_tail = self._strip_reader_only_tail(previous_chapter_tail_raw)
         planner_metadata = (plan or {}).get("metadata") or {}
         current_tail_drifted = self._should_demote_current_tail(
-            user_instruction=self._safe_text(request.get("user_instruction")),
-            user_text=self._safe_text(request.get("user_text")),
+            user_instruction=safe_text(request.get("user_instruction")),
+            user_text=safe_text(request.get("user_text")),
             current_chapter_tail=current_chapter_tail,
             previous_chapter_tail=previous_chapter_tail,
         )
@@ -610,7 +611,7 @@ class ContinuationPipelineService:
         current_tail_focus = self._build_tail_focus_excerpt(current_chapter_tail, limit=180)
         previous_tail_focus = self._build_tail_focus_excerpt(previous_chapter_tail, limit=180)
         preferred_anchor = self._choose_preferred_anchor(
-            user_text=self._safe_text(request.get("user_text")),
+            user_text=safe_text(request.get("user_text")),
             current_tail_focus=current_tail_focus,
             current_chapter_tail=current_chapter_tail,
             previous_tail_focus=previous_tail_focus,
@@ -623,7 +624,7 @@ class ContinuationPipelineService:
         bundle = {
             "project": project,
             "project_summary": self._build_project_summary(project),
-            "story_memory_summary": self._safe_text(story_memory.global_plot_summary) if story_memory else None,
+            "story_memory_summary": safe_text(story_memory.global_plot_summary) if story_memory else None,
             "current_chapter_summary": current_chapter_summary,
             "current_chapter_tail": current_chapter_tail,
             "current_tail_focus": current_tail_focus,
@@ -639,7 +640,7 @@ class ContinuationPipelineService:
             "style_profile": self._build_style_profile(project, chapter, previous_chapter),
             "token_budget_report": self._build_token_budget_report(
                 project_summary=self._build_project_summary(project),
-                story_memory_summary=self._safe_text(story_memory.global_plot_summary) if story_memory else None,
+                story_memory_summary=safe_text(story_memory.global_plot_summary) if story_memory else None,
                 current_chapter_summary=current_chapter_summary,
                 current_chapter_tail=current_tail_focus or current_chapter_tail,
                 previous_chapter_tail=previous_tail_focus or previous_chapter_tail,
@@ -753,9 +754,9 @@ class ContinuationPipelineService:
         parts: list[str] = []
         preferred_anchor = context_bundle.get("preferred_continuation_anchor") or user_text
         anchor_focus = context_bundle.get("current_tail_focus") or context_bundle.get("previous_tail_focus") or preferred_anchor
-        previous_reader_only_tail = self._safe_text((context_bundle.get("metadata") or {}).get("previous_reader_only_tail"))
+        previous_reader_only_tail = safe_text((context_bundle.get("metadata") or {}).get("previous_reader_only_tail"))
         plan_metadata = plan.get("metadata") or {}
-        chapter_title = self._safe_text(plan_metadata.get("chapter_title"))
+        chapter_title = safe_text(plan_metadata.get("chapter_title"))
         chapter_completion_requested = bool(plan_metadata.get("chapter_completion_requested"))
         parts.append("承接优先级：当前章节已写尾部 > 用户输入正文 > 上一章结尾。如果当前章节已写尾部存在，必须先承接它。")
         parts.append("开头硬约束：前两句必须直接延续承接点最后一个动作、情绪或场景位置，不得重新改写更早发生过的对话、相遇、解释或铺垫。")
@@ -847,8 +848,8 @@ class ContinuationPipelineService:
         if retrieved_chunks:
             lines = []
             for index, chunk in enumerate(retrieved_chunks[:4], start=1):
-                scene_label = self._safe_text(chunk.get("scene_label")) or f"chunk-{index}"
-                content = self._safe_text(chunk.get("content_short") or chunk.get("content")) or ""
+                scene_label = safe_text(chunk.get("scene_label")) or f"chunk-{index}"
+                content = safe_text(chunk.get("content_short") or chunk.get("content")) or ""
                 lines.append(f"{index}. {scene_label}: {content}")
             parts.append("相关历史正文片段：\n" + "\n".join(lines))
 
@@ -856,9 +857,9 @@ class ContinuationPipelineService:
         if graph_evidence:
             lines = []
             for index, item in enumerate(graph_evidence[:4], start=1):
-                evidence_type = self._safe_text(item.get("type")) or "graph"
-                label = self._safe_text(item.get("label")) or f"graph-{index}"
-                summary = self._safe_text(item.get("summary")) or ""
+                evidence_type = safe_text(item.get("type")) or "graph"
+                label = safe_text(item.get("label")) or f"graph-{index}"
+                summary = safe_text(item.get("summary")) or ""
                 lines.append(f"{index}. [{evidence_type}] {label}: {summary}")
             parts.append("剧情图谱证据：\n" + "\n".join(lines))
 
@@ -883,7 +884,7 @@ class ContinuationPipelineService:
         texts: list[str] = []
         for ch in (chapter, previous_chapter):
             if ch is not None:
-                text = self._safe_text(getattr(ch, "plain_text", None))
+                text = safe_text(getattr(ch, "plain_text", None))
                 if text and len(text) > 200:
                     texts.append(text)
         if not texts:
@@ -895,15 +896,15 @@ class ContinuationPipelineService:
 
     def _serialize_recent_memory(self, memory: ChapterMemory) -> str:
         lines: list[str] = []
-        summary = self._safe_text(memory.summary_short or memory.summary_long)
+        summary = safe_text(memory.summary_short or memory.summary_long)
         if summary:
             lines.append(summary)
         for item in memory.key_events[:1]:
-            description = self._safe_text(item.get("summary") or item.get("title"))
+            description = safe_text(item.get("summary") or item.get("title"))
             if description and description not in lines:
                 lines.append(f"已发生：{description}")
         for item in memory.character_state_changes[:1]:
-            state = self._safe_text(item.get("after") or item.get("reason"))
+            state = safe_text(item.get("after") or item.get("reason"))
             if state and state not in lines:
                 lines.append(f"角色变化：{state}")
         return " | ".join(lines[:3])
@@ -913,7 +914,7 @@ class ContinuationPipelineService:
         for link in project.project_characters[:6]:
             parts = [link.character.name]
             for value in (link.role_label, link.summary, link.character.personality):
-                cleaned = self._safe_text(value)
+                cleaned = safe_text(value)
                 if cleaned:
                     parts.append(cleaned)
             items.append(" / ".join(parts[:4]))
@@ -931,7 +932,7 @@ class ContinuationPipelineService:
             ("地点", world.locations),
             ("时间线", world.timeline),
         ):
-            cleaned = self._clip_text(value, limit=220)
+            cleaned = clip_text(value, limit=220)
             if cleaned:
                 items.append(f"{label}：{cleaned}")
         return items[:5]
@@ -939,7 +940,7 @@ class ContinuationPipelineService:
     def _build_project_summary(self, project: Project) -> str:
         parts = [project.title]
         for value in (project.description, project.premise):
-            cleaned = self._clip_text(value, limit=220)
+            cleaned = clip_text(value, limit=220)
             if cleaned:
                 parts.append(cleaned)
         return " / ".join(parts[:3])
@@ -948,9 +949,9 @@ class ContinuationPipelineService:
         if chapter is None:
             return None
         parts = [
-            self._safe_text(chapter.title),
-            self._clip_text(chapter.summary, limit=200),
-            self._clip_text(chapter.notes, limit=160),
+            safe_text(chapter.title),
+            clip_text(chapter.summary, limit=200),
+            clip_text(chapter.notes, limit=160),
         ]
         clean = [item for item in parts if item]
         return " / ".join(clean) if clean else None
@@ -958,13 +959,13 @@ class ContinuationPipelineService:
     def _build_current_chapter_tail(self, chapter: Any) -> str | None:
         if chapter is None:
             return None
-        source = self._safe_text(getattr(chapter, "plain_text", None)) or self._strip_html(getattr(chapter, "content", None))
+        source = safe_text(getattr(chapter, "plain_text", None)) or self._strip_html(getattr(chapter, "content", None))
         if not source:
             return None
-        return self._clip_text(source[-1200:], limit=800)
+        return clip_text(source[-1200:], limit=800)
 
     def _build_tail_focus_excerpt(self, tail: str | None, *, limit: int) -> str | None:
-        cleaned = self._safe_text(tail)
+        cleaned = safe_text(tail)
         if not cleaned:
             return None
         cleaned = self._strip_reader_only_tail(cleaned)
@@ -992,8 +993,8 @@ class ContinuationPipelineService:
         return current_tail_focus or current_chapter_tail or user_text or previous_tail_focus or previous_chapter_tail
 
     def _text_overlaps(self, left: str | None, right: str | None) -> bool:
-        left_clean = self._safe_text(left)
-        right_clean = self._safe_text(right)
+        left_clean = safe_text(left)
+        right_clean = safe_text(right)
         if not left_clean or not right_clean:
             return False
         left_terms = self._extract_terms(left_clean)
@@ -1037,24 +1038,6 @@ class ContinuationPipelineService:
                 return value[index:].strip()
         return None
 
-    def _select_effective_story_memory(
-        self,
-        story_memory: ProjectStoryMemory | None,
-        *,
-        chapter: Any,
-        previous_chapter: Any,
-    ) -> ProjectStoryMemory | None:
-        if story_memory is None or chapter is None:
-            return story_memory
-        updated_from = self._safe_text(getattr(story_memory, "updated_from_chapter_id", None))
-        if not updated_from:
-            return story_memory
-        allowed = {getattr(chapter, "id", None)}
-        previous_id = getattr(previous_chapter, "id", None)
-        if previous_id:
-            allowed.add(previous_id)
-        return story_memory if updated_from in allowed else None
-
     def _should_demote_current_tail(
         self,
         *,
@@ -1063,8 +1046,8 @@ class ContinuationPipelineService:
         current_chapter_tail: str | None,
         previous_chapter_tail: str | None,
     ) -> bool:
-        current_tail = self._safe_text(current_chapter_tail)
-        previous_tail = self._safe_text(previous_chapter_tail)
+        current_tail = safe_text(current_chapter_tail)
+        previous_tail = safe_text(previous_chapter_tail)
         if not current_tail or not previous_tail:
             return False
 
@@ -1154,7 +1137,7 @@ class ContinuationPipelineService:
 
     def _summarize_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
         return {
-            "writing_goal": self._clip_text(self._safe_text(plan.get("writing_goal")), limit=120),
+            "writing_goal": clip_text(safe_text(plan.get("writing_goal")), limit=120),
             "must_include_count": len(plan.get("must_include") or []),
             "must_avoid_count": len(plan.get("must_avoid") or []),
             "open_loop_count": len(plan.get("relevant_open_loops") or []),
@@ -1211,27 +1194,11 @@ class ContinuationPipelineService:
             warnings.append("连续性检查未完整执行")
         return warnings
 
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        cleaned = " ".join(value.split()).strip()
-        return cleaned or None
-
     def _strip_html(self, value: object) -> str | None:
         if not isinstance(value, str):
             return None
         stripped = re.sub(r"<[^>]+>", " ", value)
-        return self._safe_text(stripped)
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
+        return safe_text(stripped)
 
 
 continuation_pipeline_service = ContinuationPipelineService()

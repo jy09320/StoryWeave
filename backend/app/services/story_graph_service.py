@@ -16,6 +16,7 @@ from app.models.project import (
     StoryOpenLoop,
     StoryRelation,
 )
+from app.services.text_utils import clip_text, safe_text
 
 _GENERIC_EVENT_TITLE_RE = re.compile(r"^(事件\d+|.+-event-\d+)$")
 _CHARACTER_ROLE_HINTS = ("主角", "配角", "反派", "关键", "重要", "主视角")
@@ -115,8 +116,8 @@ class StoryGraphService:
                     "aliases": aliases,
                     "description": description,
                     "tags": tags[:8],
-                    "role_label": self._safe_text(project_character.role_label),
-                    "relationship_notes": self._safe_text(character.relationship_notes),
+                    "role_label": safe_text(project_character.role_label),
+                    "relationship_notes": safe_text(character.relationship_notes),
                 }
             )
         return profiles
@@ -137,14 +138,14 @@ class StoryGraphService:
         merged: OrderedDict[str, dict] = OrderedDict()
 
         for profile in character_profiles:
-            name = self._safe_text(profile.get("name"))
+            name = safe_text(profile.get("name"))
             if not name:
                 continue
             merged[name] = {
                 "entity_type": "character",
                 "canonical_name": name,
                 "aliases": profile.get("aliases") or [],
-                "description": self._safe_text(profile.get("description")) or "",
+                "description": safe_text(profile.get("description")) or "",
                 "tags": profile.get("tags") or [],
                 "first_seen_chapter_id": None,
                 "last_seen_chapter_id": None,
@@ -179,8 +180,8 @@ class StoryGraphService:
                     payload["mention_count"] += 1
 
             for item in memory.character_state_changes:
-                name = self._safe_text(item.get("character_id_or_name"))
-                after = self._safe_text(item.get("after") or item.get("reason"))
+                name = safe_text(item.get("character_id_or_name"))
+                after = safe_text(item.get("after") or item.get("reason"))
                 if name and after and name in merged:
                     merged[name]["description"] = self._prefer_longer_text(merged[name]["description"], after)
                     merged[name]["tags"] = self._merge_lists(
@@ -189,9 +190,9 @@ class StoryGraphService:
                     )
 
             for item in memory.important_objects:
-                name = self._safe_text(item.get("name"))
-                state = self._safe_text(item.get("state"))
-                owner = self._safe_text(item.get("owner"))
+                name = safe_text(item.get("name"))
+                state = safe_text(item.get("state"))
+                owner = safe_text(item.get("owner"))
                 if not name:
                     continue
                 payload = merged.get(name)
@@ -239,15 +240,15 @@ class StoryGraphService:
         events: list[StoryEvent] = []
         for memory, chapter in rows:
             for index, item in enumerate(memory.key_events):
-                summary = self._safe_text(item.get("summary"))
-                location = self._safe_text(item.get("location"))
+                summary = safe_text(item.get("summary"))
+                location = safe_text(item.get("location"))
                 participants = self._normalize_names(
                     [
                         *self._normalize_string_list(item.get("actors")),
                         *self._find_known_entities(summary or "", known_entity_names=known_entity_names),
                     ]
                 )[:6]
-                raw_title = self._safe_text(item.get("title"))
+                raw_title = safe_text(item.get("title"))
                 title = self._normalize_event_title(
                     raw_title=raw_title,
                     summary=summary,
@@ -295,9 +296,9 @@ class StoryGraphService:
 
         for memory, chapter in rows:
             for item in memory.relationship_changes:
-                status_after = self._safe_text(item.get("status_after"))
-                source = self._safe_text(item.get("entity_a"))
-                target = self._safe_text(item.get("entity_b"))
+                status_after = safe_text(item.get("status_after"))
+                source = safe_text(item.get("entity_a"))
+                target = safe_text(item.get("entity_b"))
                 relation_type = self._normalize_relation_type(item.get("change"), context=status_after)
                 if (not source or not target) and status_after:
                     inferred = self._find_known_entities(status_after, known_entity_names=known_entity_names)
@@ -332,8 +333,8 @@ class StoryGraphService:
     ) -> list[StoryRelation]:
         relations: list[StoryRelation] = []
         for profile in character_profiles:
-            source = self._safe_text(profile.get("name"))
-            notes = self._safe_text(profile.get("relationship_notes"))
+            source = safe_text(profile.get("name"))
+            notes = safe_text(profile.get("relationship_notes"))
             if not source or not notes:
                 continue
             for sentence in self._split_relation_notes(notes):
@@ -350,7 +351,7 @@ class StoryGraphService:
                             source_entity_name=source,
                             target_entity_name=target,
                             relation_type=relation_type,
-                            status_after=self._clip_text(sentence, limit=180),
+                            status_after=clip_text(sentence, limit=180),
                             chapter_id=None,
                             chapter_order=0,
                         )
@@ -377,8 +378,8 @@ class StoryGraphService:
         }
         for memory, chapter in rows:
             for item in memory.open_loops:
-                label = self._safe_text(item.get("label")) or self._safe_text(item.get("description"))
-                description = self._safe_text(item.get("description")) or label
+                label = safe_text(item.get("label")) or safe_text(item.get("description"))
+                description = safe_text(item.get("description")) or label
                 if not label or not description:
                     continue
                 marker = self._normalize_label(label)
@@ -388,7 +389,7 @@ class StoryGraphService:
                     payload = {
                         "label": self._normalize_open_loop_label(label, description=description),
                         "description": description,
-                        "priority": self._safe_text(item.get("priority")) or self._infer_loop_priority(description),
+                        "priority": safe_text(item.get("priority")) or self._infer_loop_priority(description),
                         "status": "resolved" if marker in resolved_labels else "open",
                         "related_entities": related_entities,
                         "first_seen_chapter_id": chapter.id,
@@ -427,20 +428,20 @@ class StoryGraphService:
     def _collect_entity_names(self, memory: ChapterMemory) -> list[str]:
         values: list[str] = []
         for item in memory.character_state_changes:
-            name = self._safe_text(item.get("character_id_or_name"))
+            name = safe_text(item.get("character_id_or_name"))
             if name:
                 values.append(name)
         for item in memory.relationship_changes:
             for key in ("entity_a", "entity_b"):
-                name = self._safe_text(item.get(key))
+                name = safe_text(item.get(key))
                 if name:
                     values.append(name)
         for item in memory.important_objects:
-            name = self._safe_text(item.get("name"))
+            name = safe_text(item.get("name"))
             if name:
                 values.append(name)
         for item in memory.knowledge_state_changes:
-            name = self._safe_text(item.get("subject"))
+            name = safe_text(item.get("subject"))
             if name:
                 values.append(name)
         deduped = OrderedDict()
@@ -451,7 +452,7 @@ class StoryGraphService:
     def _extract_related_entities(self, item: dict, *, known_entity_names: list[str]) -> list[str]:
         text = " ".join(
             value.strip()
-            for value in (self._safe_text(item.get("label")), self._safe_text(item.get("description")))
+            for value in (safe_text(item.get("label")), safe_text(item.get("description")))
             if value
         )
         matches = self._find_known_entities(text, known_entity_names=known_entity_names)
@@ -470,7 +471,7 @@ class StoryGraphService:
     def _merge_lists(self, left: list[str], right: list[str]) -> list[str]:
         merged = OrderedDict()
         for value in [*left, *right]:
-            cleaned = self._safe_text(value)
+            cleaned = safe_text(value)
             if cleaned:
                 merged[cleaned] = None
         return list(merged.keys())[:8]
@@ -478,7 +479,7 @@ class StoryGraphService:
     def _normalize_names(self, values: list[str]) -> list[str]:
         deduped = OrderedDict()
         for value in values:
-            cleaned = self._safe_text(value)
+            cleaned = safe_text(value)
             if cleaned:
                 deduped[cleaned] = None
         return list(deduped.keys())
@@ -519,7 +520,7 @@ class StoryGraphService:
         return snippet
 
     def _normalize_relation_type(self, value: object, *, context: str | None) -> str | None:
-        text = self._safe_text(value)
+        text = safe_text(value)
         if text:
             for keyword, canonical in _RELATION_CANONICAL_MAP.items():
                 if keyword in text:
@@ -543,7 +544,7 @@ class StoryGraphService:
         return None
 
     def _normalize_open_loop_label(self, label: str, *, description: str) -> str:
-        cleaned = self._safe_text(label) or description
+        cleaned = safe_text(label) or description
         if cleaned.endswith(("。", "！", "？", ".", "!", "?")):
             cleaned = cleaned[:-1].strip()
         if len(cleaned) <= 28:
@@ -554,7 +555,7 @@ class StoryGraphService:
         return (description[:28]).rstrip()
 
     def _infer_loop_priority(self, text: str | None) -> str:
-        cleaned = self._safe_text(text) or ""
+        cleaned = safe_text(text) or ""
         if any(token in cleaned for token in ("必须", "立刻", "今晚", "命案", "追上", "真相")):
             return "high"
         if any(token in cleaned for token in ("能否", "为何", "是否", "去向", "线索")):
@@ -613,13 +614,13 @@ class StoryGraphService:
             return []
         normalized: list[str] = []
         for item in value:
-            cleaned = self._safe_text(item)
+            cleaned = safe_text(item)
             if cleaned and cleaned not in normalized:
                 normalized.append(cleaned)
         return normalized
 
     def _compact_join(self, values: list[object], *, limit: int) -> str | None:
-        cleaned_values = [self._safe_text(value) for value in values]
+        cleaned_values = [safe_text(value) for value in values]
         joined = "；".join(item for item in cleaned_values if item)
         if not joined:
             return None
@@ -628,28 +629,14 @@ class StoryGraphService:
         return joined[:limit].rstrip()
 
     def _prefer_longer_text(self, left: str | None, right: str | None) -> str:
-        left_clean = self._safe_text(left) or ""
-        right_clean = self._safe_text(right) or ""
+        left_clean = safe_text(left) or ""
+        right_clean = safe_text(right) or ""
         return right_clean if len(right_clean) > len(left_clean) else left_clean
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        cleaned = self._safe_text(value)
-        if not cleaned:
-            return None
-        if len(cleaned) <= limit:
-            return cleaned
-        return cleaned[:limit].rstrip()
 
     def _normalize_label(self, value: object) -> str:
         if not isinstance(value, str):
             return ""
         return " ".join(value.split()).strip().lower()
-
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        cleaned = " ".join(value.split()).strip()
-        return cleaned or None
 
 
 story_graph_service = StoryGraphService()

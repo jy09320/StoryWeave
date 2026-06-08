@@ -17,6 +17,7 @@ from app.models.project import (
     ProjectCharacter,
 )
 from app.services.ai_service import ai_service
+from app.services.text_utils import clip_text
 
 logger = logging.getLogger(__name__)
 
@@ -307,8 +308,8 @@ class ChapterMemoryService:
     def _normalize_payload(self, payload: dict, *, chapter: Chapter, character_names: list[str]) -> dict:
         fallback = self._build_fallback_payload(chapter=chapter, character_names=character_names)
         normalized = {
-            "summary_short": self._clip_text(payload.get("summary_short"), limit=120) or fallback["summary_short"],
-            "summary_long": self._clip_text(payload.get("summary_long"), limit=500) or fallback["summary_long"],
+            "summary_short": clip_text(payload.get("summary_short"), limit=120) or fallback["summary_short"],
+            "summary_long": clip_text(payload.get("summary_long"), limit=500) or fallback["summary_long"],
             "key_events": self._normalize_list_of_dicts(payload.get("key_events")),
             "character_state_changes": self._normalize_list_of_dicts(payload.get("character_state_changes")),
             "relationship_changes": self._normalize_list_of_dicts(payload.get("relationship_changes")),
@@ -330,9 +331,9 @@ class ChapterMemoryService:
         first_paragraph = paragraphs[0] if paragraphs else ""
         last_paragraph = paragraphs[-1] if paragraphs else ""
 
-        summary_short = self._clip_text(chapter.summary or first_paragraph or last_paragraph, limit=120) or chapter.title
+        summary_short = clip_text(chapter.summary or first_paragraph or last_paragraph, limit=120) or chapter.title
         summary_long_parts = [part for part in [chapter.summary, first_paragraph, *sentences[:2], last_paragraph, chapter.notes] if part]
-        summary_long = self._clip_text(" ".join(summary_long_parts), limit=420) or summary_short
+        summary_long = clip_text(" ".join(summary_long_parts), limit=420) or summary_short
 
         key_events = self._build_key_events(paragraphs=paragraphs, sentences=sentences, character_names=character_names)
         character_state_changes = self._build_character_state_changes(
@@ -370,7 +371,7 @@ class ChapterMemoryService:
         candidates = paragraphs[:4] if paragraphs else sentences[:4]
         events: list[dict] = []
         for index, text in enumerate(candidates, start=1):
-            clipped = self._clip_text(text, limit=140)
+            clipped = clip_text(text, limit=140)
             if not clipped:
                 continue
             actors = self._find_character_mentions(text, character_names)
@@ -402,8 +403,8 @@ class ChapterMemoryService:
             decision = self._extract_first_keyword(text, ("决定", "答应", "拒绝", "怀疑", "坚持", "隐瞒", "坦白"))
             if not emotion and not decision:
                 continue
-            after = self._clip_text(f"{emotion or ''}{'，' if emotion and decision else ''}{decision or ''}".strip("，"), limit=60)
-            reason = self._clip_text(text, limit=90)
+            after = clip_text(f"{emotion or ''}{'，' if emotion and decision else ''}{decision or ''}".strip("，"), limit=60)
+            reason = clip_text(text, limit=90)
             for name in mentions[:2]:
                 changes.append(
                     {
@@ -436,7 +437,7 @@ class ChapterMemoryService:
                         "entity_a": source,
                         "entity_b": target,
                         "change": relation_type,
-                        "status_after": self._clip_text(text, limit=90) or relation_type,
+                        "status_after": clip_text(text, limit=90) or relation_type,
                     }
                 )
         return self._dedupe_dicts(changes, keys=("entity_a", "entity_b", "change"), limit=6)
@@ -469,13 +470,13 @@ class ChapterMemoryService:
             priority = "high" if text.endswith(("？", "?")) or "必须" in text else "medium"
             loops.append(
                 {
-                    "label": self._clip_text(text, limit=24) or "未决事项",
-                    "description": self._clip_text(text, limit=100) or "本章留下待推进问题",
+                    "label": clip_text(text, limit=24) or "未决事项",
+                    "description": clip_text(text, limit=100) or "本章留下待推进问题",
                     "priority": priority,
                 }
             )
         if not loops and paragraphs:
-            tail = self._clip_text(paragraphs[-1], limit=100)
+            tail = clip_text(paragraphs[-1], limit=100)
             if tail:
                 loops.append({"label": "chapter_tail", "description": tail, "priority": "medium"})
         return self._dedupe_dicts(loops, keys=("label", "description"), limit=6)
@@ -489,7 +490,7 @@ class ChapterMemoryService:
             loops.append(
                 {
                     "label": keyword,
-                    "resolution": self._clip_text(text, limit=100) or keyword,
+                    "resolution": clip_text(text, limit=100) or keyword,
                 }
             )
         return self._dedupe_dicts(loops, keys=("label", "resolution"), limit=6)
@@ -505,7 +506,7 @@ class ChapterMemoryService:
                 {
                     "time": time_label or "未明示",
                     "location": location or "未明示",
-                    "scene": self._clip_text(text, limit=80) or chapter_title,
+                    "scene": clip_text(text, limit=80) or chapter_title,
                 }
             )
         if not markers and chapter_title:
@@ -522,7 +523,7 @@ class ChapterMemoryService:
             objects.append(
                 {
                     "name": object_name,
-                    "state": self._clip_text(text, limit=80) or "在本章中被提及",
+                    "state": clip_text(text, limit=80) or "在本章中被提及",
                     "owner": owner[0] if owner else "",
                 }
             )
@@ -538,7 +539,7 @@ class ChapterMemoryService:
             changes.append(
                 {
                     "subject": mentions[0] if mentions else "未知主体",
-                    "learned_fact": self._clip_text(text, limit=100) or keyword,
+                    "learned_fact": clip_text(text, limit=100) or keyword,
                     "visibility": "private" if mentions else "group",
                 }
             )
@@ -570,11 +571,11 @@ class ChapterMemoryService:
         ]
         deduped_excerpts: list[str] = []
         for excerpt in excerpts:
-            clipped = self._clip_text(excerpt, limit=180)
+            clipped = clip_text(excerpt, limit=180)
             if clipped and clipped not in deduped_excerpts:
                 deduped_excerpts.append(clipped)
         if not deduped_excerpts:
-            fallback_excerpt = self._clip_text(source_text, limit=240)
+            fallback_excerpt = clip_text(source_text, limit=240)
             if fallback_excerpt:
                 deduped_excerpts.append(fallback_excerpt)
 
@@ -638,7 +639,7 @@ class ChapterMemoryService:
                 continue
             index = text.find(hint)
             candidate = text[index : index + 18]
-            return self._clip_text(candidate, limit=18) or ""
+            return clip_text(candidate, limit=18) or ""
         return ""
 
     def _infer_impact(self, text: str) -> str:
@@ -669,16 +670,6 @@ class ChapterMemoryService:
                 marker = repr(sorted(item.items()))
             deduped[marker] = item
         return list(deduped.values())[:limit]
-
-    def _clip_text(self, value: str | None, *, limit: int = 160) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
 
 
 chapter_memory_service = ChapterMemoryService()

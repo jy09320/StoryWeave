@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, ChapterMemory, DocumentChunk, ProjectStoryMemory, StoryEntity, StoryEvent, StoryOpenLoop, StoryRelation
+from app.services.text_utils import clip_text
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{1,8}")
 _STOP_WORDS = {
@@ -123,6 +124,7 @@ class ContextRetrievalService:
         recent_memories: list[ChapterMemory] | None = None,
         story_memory: ProjectStoryMemory | None = None,
         limit: int = 8,
+        skip_graph_evidence: bool = False,
     ) -> dict[str, Any]:
         query_terms = self._build_query_terms(
             chapter=chapter,
@@ -139,13 +141,16 @@ class ContextRetrievalService:
             query_terms=query_terms,
             limit=max(limit, 1),
         )
-        graph_evidence = await self._retrieve_graph_evidence(
-            db,
-            project_id=project_id,
-            chapter=chapter,
-            query_terms=query_terms,
-            limit=max(3, min(limit, 6)),
-        )
+        if skip_graph_evidence:
+            graph_evidence: list[dict[str, Any]] = []
+        else:
+            graph_evidence = await self._retrieve_graph_evidence(
+                db,
+                project_id=project_id,
+                chapter=chapter,
+                query_terms=query_terms,
+                limit=max(3, min(limit, 6)),
+            )
         source = "document_chunks"
 
         if not ranked_chunks:
@@ -277,7 +282,7 @@ class ContextRetrievalService:
                     "chunk_index": chunk_index,
                     "scene_label": item.title,
                     "content": content,
-                    "content_short": self._clip_text(content, limit=180),
+                    "content_short": clip_text(content, limit=180),
                     "characters": [],
                     "tags": ["fallback"],
                     "start_offset": None,
@@ -725,16 +730,6 @@ class ContextRetrievalService:
             if cleaned and cleaned not in ordered:
                 ordered[cleaned] = None
         return list(ordered.keys())
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
 
 
 context_retrieval_service = ContextRetrievalService()

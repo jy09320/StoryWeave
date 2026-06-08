@@ -25,6 +25,7 @@ from app.services.llm_resilience import (
 from app.services.llm_error_wrapper import wrap_llm_error
 from app.services.model_cards import clamp_temperature, get_max_output, guess_service_from_base_url
 from app.services.runtime_ai_config import runtime_ai_config_service
+from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 
 logger = logging.getLogger(__name__)
 
@@ -54,22 +55,6 @@ class AIService:
             client = AsyncAnthropic(api_key=api_key, base_url=base_url)
             self._anthropic_clients[key] = client
         return client
-
-    def _clip_text(self, value: str | None, limit: int = 400) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
-
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        normalized = " ".join(value.split()).strip()
-        return normalized or None
 
     def _detect_generation_intent(self, instruction: str, text: str) -> str:
         signal = f"{instruction}\n{text}".lower()
@@ -117,7 +102,7 @@ class AIService:
         if project.source_work:
             lines.append(f"来源作品：{project.source_work}")
         if project.description:
-            lines.append(f"项目简介：{self._clip_text(project.description, 500)}")
+            lines.append(f"项目简介：{clip_text(project.description, limit=500)}")
         return "\n".join(lines)
 
     def _build_chapter_context_section(self, chapter: Chapter | None, *, include_notes: bool) -> str | None:
@@ -126,9 +111,9 @@ class AIService:
 
         lines = [f"当前章节：{chapter.title}"]
         if chapter.summary:
-            lines.append(f"章节摘要：{self._clip_text(chapter.summary, 500)}")
+            lines.append(f"章节摘要：{clip_text(chapter.summary, limit=500)}")
         if include_notes and chapter.notes:
-            lines.append(f"章节备注：{self._clip_text(chapter.notes, 500)}")
+            lines.append(f"章节备注：{clip_text(chapter.notes, limit=500)}")
         return "\n".join(lines)
 
     def _build_chapter_memory_section(self, memory: ChapterMemory | None, *, label: str) -> str | None:
@@ -137,15 +122,15 @@ class AIService:
 
         lines = [label]
         if memory.summary_short:
-            lines.append(f"简要摘要：{self._clip_text(memory.summary_short, 180)}")
+            lines.append(f"简要摘要：{clip_text(memory.summary_short, limit=180)}")
         if memory.summary_long:
-            lines.append(f"详细摘要：{self._clip_text(memory.summary_long, 420)}")
+            lines.append(f"详细摘要：{clip_text(memory.summary_long, limit=420)}")
 
         key_events = memory.key_events[:4] if memory.key_events else []
         if key_events:
             lines.append("关键事件：")
             for item in key_events:
-                summary = self._clip_text(item.get("summary") or item.get("title"), 140)
+                summary = clip_text(item.get("summary") or item.get("title"), limit=140)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -153,7 +138,7 @@ class AIService:
         if open_loops:
             lines.append("待推进线索：")
             for item in open_loops:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -165,13 +150,13 @@ class AIService:
 
         lines = ["长篇主体记忆"]
         if story_memory.global_plot_summary:
-            lines.append(f"主线进度：{self._clip_text(story_memory.global_plot_summary, 500)}")
+            lines.append(f"主线进度：{clip_text(story_memory.global_plot_summary, limit=500)}")
 
         active_conflicts = story_memory.active_conflicts[:4] if story_memory.active_conflicts else []
         if active_conflicts:
             lines.append("当前冲突：")
             for item in active_conflicts:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -179,14 +164,14 @@ class AIService:
         if character_arcs:
             lines.append("角色状态变化：")
             for item in character_arcs:
-                summary = self._clip_text(
+                summary = clip_text(
                     item.get("latest_state")
                     or item.get("after")
                     or item.get("summary")
                     or item.get("character")
                     or item.get("character_id_or_name")
                     or item.get("name"),
-                    120,
+                    limit=120,
                 )
                 if summary:
                     lines.append(f"- {summary}")
@@ -195,7 +180,7 @@ class AIService:
         if global_open_loops:
             lines.append("未回收主要伏笔：")
             for item in global_open_loops:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -222,23 +207,6 @@ class AIService:
 
         excerpt = tail[-1800:]
         return f"当前章节已写尾部（{chapter.title}）：\n{excerpt}"
-
-    def _select_effective_story_memory(
-        self,
-        story_memory: ProjectStoryMemory | None,
-        *,
-        chapter: Chapter | None,
-        previous_chapter: Chapter | None,
-    ) -> ProjectStoryMemory | None:
-        if story_memory is None or chapter is None:
-            return story_memory
-        updated_from = self._safe_text(getattr(story_memory, "updated_from_chapter_id", None))
-        if not updated_from:
-            return story_memory
-        allowed = {chapter.id}
-        if previous_chapter is not None:
-            allowed.add(previous_chapter.id)
-        return story_memory if updated_from in allowed else None
 
     def _build_tail_focus_section(self, tail: str | None, *, label: str) -> str | None:
         if not tail:
@@ -283,9 +251,9 @@ class AIService:
 
         lines = ["相关历史正文片段"]
         for index, item in enumerate(chunks[:4], start=1):
-            scene_label = self._clip_text(item.get("scene_label"), 80) or f"chunk-{index}"
+            scene_label = clip_text(item.get("scene_label"), limit=80) or f"chunk-{index}"
             lines.append(f"{index}. {scene_label}")
-            content = self._clip_text(item.get("content_short") or item.get("content"), 220)
+            content = clip_text(item.get("content_short") or item.get("content"), limit=220)
             if content:
                 lines.append(f"   片段：{content}")
             reasons = item.get("match_reasons") or []
@@ -303,21 +271,21 @@ class AIService:
             character = link.character
             parts = [character.name]
             if link.role_label:
-                parts.append(f"角色定位：{self._clip_text(link.role_label, 80)}")
+                parts.append(f"角色定位：{clip_text(link.role_label, limit=80)}")
             if link.summary:
-                parts.append(f"项目摘要：{self._clip_text(link.summary, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"项目摘要：{clip_text(link.summary, limit=160 if detail_level == 'full' else 100)}")
             if character.alias and detail_level == "full":
-                parts.append(f"别名：{self._clip_text(character.alias, 80)}")
+                parts.append(f"别名：{clip_text(character.alias, limit=80)}")
             if character.description:
-                parts.append(f"描述：{self._clip_text(character.description, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"描述：{clip_text(character.description, limit=160 if detail_level == 'full' else 100)}")
             if character.personality:
-                parts.append(f"性格：{self._clip_text(character.personality, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"性格：{clip_text(character.personality, limit=160 if detail_level == 'full' else 100)}")
             if detail_level == "full" and character.background:
-                parts.append(f"背景：{self._clip_text(character.background, 160)}")
+                parts.append(f"背景：{clip_text(character.background, limit=160)}")
             if detail_level == "full" and character.relationship_notes:
-                parts.append(f"关系备注：{self._clip_text(character.relationship_notes, 160)}")
+                parts.append(f"关系备注：{clip_text(character.relationship_notes, limit=160)}")
             if character.tags:
-                parts.append(f"标签：{self._clip_text(character.tags, 120 if detail_level == 'full' else 80)}")
+                parts.append(f"标签：{clip_text(character.tags, limit=120 if detail_level == 'full' else 80)}")
             character_lines.append(f"- {'；'.join(parts)}")
 
         if not character_lines:
@@ -331,17 +299,17 @@ class AIService:
 
         lines = [f"世界观标题：{world_setting.title}"]
         if world_setting.overview:
-            lines.append(f"概述：{self._clip_text(world_setting.overview, 500 if detail_level == 'full' else 280)}")
+            lines.append(f"概述：{clip_text(world_setting.overview, limit=500 if detail_level == 'full' else 280)}")
         if world_setting.rules:
-            lines.append(f"规则：{self._clip_text(world_setting.rules, 400 if detail_level == 'full' else 240)}")
+            lines.append(f"规则：{clip_text(world_setting.rules, limit=400 if detail_level == 'full' else 240)}")
         if world_setting.factions and detail_level in {"full", "medium"}:
-            lines.append(f"势力：{self._clip_text(world_setting.factions, 300 if detail_level == 'full' else 180)}")
+            lines.append(f"势力：{clip_text(world_setting.factions, limit=300 if detail_level == 'full' else 180)}")
         if world_setting.locations and detail_level == "full":
-            lines.append(f"地点：{self._clip_text(world_setting.locations, 300)}")
+            lines.append(f"地点：{clip_text(world_setting.locations, limit=300)}")
         if world_setting.timeline:
-            lines.append(f"时间线：{self._clip_text(world_setting.timeline, 300 if detail_level == 'full' else 180)}")
+            lines.append(f"时间线：{clip_text(world_setting.timeline, limit=300 if detail_level == 'full' else 180)}")
         if world_setting.extra_notes and detail_level == "full":
-            lines.append(f"补充说明：{self._clip_text(world_setting.extra_notes, 300)}")
+            lines.append(f"补充说明：{clip_text(world_setting.extra_notes, limit=300)}")
         return "\n".join(lines)
 
     def _build_intent_guide(self, intent: str) -> str:
@@ -408,7 +376,7 @@ class AIService:
                 )
                 previous_chapter = previous_result.scalar_one_or_none()
                 recent_memories = memory_result.scalars().all()
-                story_memory = self._select_effective_story_memory(
+                story_memory = select_effective_story_memory(
                     project.story_memory,
                     chapter=chapter,
                     previous_chapter=previous_chapter,
@@ -515,7 +483,7 @@ class AIService:
         if not current_tail_section:
             add_section(
                 "上一章结尾原文",
-                f"上一章结尾原文（{previous_chapter.title}）：\n{self._clip_text(previous_tail_sanitized, limit=1500)}"
+                f"上一章结尾原文（{previous_chapter.title}）：\n{clip_text(previous_tail_sanitized, limit=1500)}"
                 if previous_chapter and previous_tail_sanitized
                 else None,
             )
@@ -1212,8 +1180,8 @@ class AIService:
         if chunks:
             lines = ["相关章节片段（按相关度排序）"]
             for idx, chunk in enumerate(chunks[:5], start=1):
-                chapter_title = self._clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), 60) or f"章节片段 {idx}"
-                content = self._clip_text(chunk.get("content_short") or chunk.get("content"), 300)
+                chapter_title = clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), limit=60) or f"章节片段 {idx}"
+                content = clip_text(chunk.get("content_short") or chunk.get("content"), limit=300)
                 chapter_order = chunk.get("chapter_order")
                 order_label = f"第 {chapter_order + 1} 章 · " if isinstance(chapter_order, int) else ""
                 lines.append(f"{idx}. {order_label}{chapter_title}")
@@ -1225,8 +1193,8 @@ class AIService:
             lines = ["图谱证据（实体 / 事件 / 伏笔）"]
             for item in graph_evidence[:6]:
                 item_type = item.get("type", "")
-                label = self._clip_text(item.get("label"), 60) or ""
-                summary = self._clip_text(item.get("summary"), 120)
+                label = clip_text(item.get("label"), limit=60) or ""
+                summary = clip_text(item.get("summary"), limit=120)
                 type_label = {"entity": "实体", "event": "事件", "relation": "关系", "open_loop": "伏笔"}.get(item_type, item_type)
                 line = f"[{type_label}] {label}"
                 if summary:
@@ -1277,7 +1245,7 @@ class AIService:
 
         for chunk in chunks[:5]:
             chapter_order = chunk.get("chapter_order")
-            scene_label = self._clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), 60)
+            scene_label = clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), limit=60)
             label = scene_label or (f"第 {chapter_order + 1} 章" if isinstance(chapter_order, int) else "章节片段")
             if label in seen_labels:
                 continue
@@ -1286,12 +1254,12 @@ class AIService:
                 "type": "chapter",
                 "label": label,
                 "chapter_order": chapter_order,
-                "excerpt": self._clip_text(chunk.get("content_short") or chunk.get("content"), 80),
+                "excerpt": clip_text(chunk.get("content_short") or chunk.get("content"), limit=80),
             })
 
         for item in graph_evidence[:4]:
             item_type = item.get("type", "entity")
-            label = self._clip_text(item.get("label"), 60) or ""
+            label = clip_text(item.get("label"), limit=60) or ""
             if not label or label in seen_labels:
                 continue
             seen_labels.add(label)
@@ -1299,7 +1267,7 @@ class AIService:
                 "type": item_type,
                 "label": label,
                 "chapter_order": item.get("chapter_order"),
-                "excerpt": self._clip_text(item.get("summary"), 80),
+                "excerpt": clip_text(item.get("summary"), limit=80),
             })
 
         return {
