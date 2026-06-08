@@ -307,6 +307,11 @@ export function AIToolboxPage() {
     try { return localStorage.getItem('storyweave.routing-profile') || 'balanced' } catch { return 'balanced' }
   })
   const generationAbortRef = useRef<AbortController | null>(null)
+  const [generationMeta, setGenerationMeta] = useState<{
+    model: string
+    provider: string
+    elapsedMs: number
+  } | null>(null)
 
   const selectedTemplate = useMemo(() => getTemplateById(selectedTemplateId), [selectedTemplateId])
 
@@ -431,9 +436,11 @@ export function AIToolboxPage() {
       generationAbortRef.current = abortController
       const requestId = Date.now()
 
+      setGenerationMeta(null)
       setGeneration(prev => ({ ...prev, result: '', isGenerating: true, requestId }))
 
       try {
+        const startTime = Date.now()
         const response = await askStoryQA({ project_id: projectId || '', question })
         const answerText = response.answer + (response.sources.length > 0
           ? '\n\n【来源引用】\n' + response.sources.map(s => `· ${s.label}${s.chapter_order ? ` (第${s.chapter_order}章)` : ''}${s.excerpt ? `：${s.excerpt}` : ''}`).join('\n')
@@ -441,6 +448,11 @@ export function AIToolboxPage() {
         setGeneration(prev => {
           if (prev.requestId !== requestId) return prev
           return { ...prev, result: answerText }
+        })
+        setGenerationMeta({
+          model: selectedModelId || 'story-qa',
+          provider: selectedProvider || 'local',
+          elapsedMs: Date.now() - startTime,
         })
         toast.success('问答完成')
       } catch (error) {
@@ -462,6 +474,7 @@ export function AIToolboxPage() {
     generationAbortRef.current = abortController
     const requestId = Date.now()
 
+    setGenerationMeta(null)
     setGeneration((prev) => ({
       ...prev,
       result: '',
@@ -482,6 +495,7 @@ export function AIToolboxPage() {
     }
 
     try {
+      const startTime = Date.now()
       await streamGenerate(
         payload,
         (chunk) => {
@@ -499,6 +513,11 @@ export function AIToolboxPage() {
         { signal: abortController.signal, timeoutMs: 90_000, retryCount: 1 },
       )
 
+      setGenerationMeta({
+        model: selectedModelId,
+        provider: selectedProvider,
+        elapsedMs: Date.now() - startTime,
+      })
       toast.success('模板已生成完成')
     } catch (error) {
       if (isAbortError(error)) {
@@ -869,6 +888,13 @@ export function AIToolboxPage() {
                 className="min-h-[320px] rounded-xl border-border bg-background text-foreground"
                 placeholder="运行模板后，生成结果会出现在这里。"
               />
+
+              {generationMeta && (
+                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground border-t border-border pt-3 mt-3">
+                  <span>模型：{generationMeta.provider}/{generationMeta.model}</span>
+                  <span>耗时：{(generationMeta.elapsedMs / 1000).toFixed(1)}s</span>
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-3">
                 <Button variant="outline" className="rounded-xl" onClick={() => void handleCopyResult()}>
