@@ -89,3 +89,18 @@ class CharacterApplyRequest(BaseModel):
 class CharacterApplyResponse(BaseModel):
     applied: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Chapter outline (unified assistant)
+# ---------------------------------------------------------------------------
+
+class ChapterOutlineItem(BaseModel):
+    title: str
+    summary: str = ""
+    key_events: list[str] = Field(default_factory=list)
+
+
+class ChapterOutlineResult(BaseModel):
+    chapters: list[ChapterOutlineItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)

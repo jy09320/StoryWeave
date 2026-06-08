@@ -109,7 +109,7 @@ def make_asset_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
 def make_unified_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
     """Create tools for the unified AI assistant.
 
-    Includes all asset tools plus story_qa.
+    Includes all asset tools plus story_qa and generate_chapter_outline.
     """
     from app.services.ai_service import ai_service
 
@@ -129,4 +129,58 @@ def make_unified_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
         )
         return json.dumps(result, ensure_ascii=False)
 
-    return asset_tools + [story_qa]
+    @tool
+    async def generate_chapter_outline(
+        topic: str,
+        chapter_count: int = 5,
+        style: str = "detailed",
+    ) -> str:
+        """根据用户描述的主题/剧情方向，生成章节标题和简要大纲。
+
+        当用户要求生成章节标题、大纲、剧情规划时使用。
+
+        Args:
+            topic: 故事主题或剧情方向描述
+            chapter_count: 期望的章节数量，默认5章
+            style: 大纲风格，"detailed"（详细）或"brief"（简要）
+        """
+        prompt = f"""你是一个小说大纲规划专家。请根据以下信息生成章节大纲。
+
+项目标题：{getattr(project, 'title', '未命名')}
+主题/方向：{topic}
+章节数量：{chapter_count}章
+大纲风格：{'详细（每章包含摘要和关键事件）' if style == 'detailed' else '简要（仅标题和一句话摘要）'}
+
+请以 JSON 格式返回：
+{{
+  "chapters": [
+    {{"title": "章节标题", "summary": "章节摘要", "key_events": ["事件1", "事件2"]}}
+  ]
+}}
+
+只返回 JSON，不要有其他文字。"""
+
+        result = await ai_service.generate_text(
+            db,
+            instruction="你是一个小说大纲规划专家。",
+            text=prompt,
+            model_provider=None,
+            model_id=None,
+            temperature=0.8,
+            max_tokens=2000,
+            owner_id=None,
+        )
+
+        try:
+            parsed = json.loads(result)
+        except json.JSONDecodeError:
+            import re
+            match = re.search(r'\{[\s\S]*\}', result)
+            if match:
+                parsed = json.loads(match.group())
+            else:
+                parsed = {"chapters": [], "notes": ["无法解析大纲结果"]}
+
+        return json.dumps(parsed, ensure_ascii=False)
+
+    return asset_tools + [story_qa, generate_chapter_outline]

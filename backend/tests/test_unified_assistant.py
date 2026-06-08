@@ -55,3 +55,58 @@ class TestStoryQATool:
         assert "draft_world_setting_update" in tool_names
         assert "draft_character_actions" in tool_names
         assert "story_qa" in tool_names
+        assert "generate_chapter_outline" in tool_names
+
+
+class TestChapterOutlineTool:
+    """Test the generate_chapter_outline tool."""
+
+    @pytest.fixture
+    def mock_db(self):
+        return AsyncMock()
+
+    @pytest.fixture
+    def mock_project(self):
+        project = MagicMock()
+        project.id = "test-project-id"
+        project.title = "测试小说"
+        return project
+
+    @pytest.mark.asyncio
+    async def test_chapter_outline_tool_exists(self, mock_db, mock_project):
+        """make_unified_tools should include generate_chapter_outline tool."""
+        tools = make_unified_tools(db=mock_db, project=mock_project)
+        tool_names = [t.name for t in tools]
+        assert "generate_chapter_outline" in tool_names
+
+    @pytest.mark.asyncio
+    async def test_chapter_outline_returns_json(self, mock_db, mock_project):
+        """generate_chapter_outline should return JSON with chapters list."""
+        with patch("app.services.ai_service.ai_service") as mock_ai:
+            mock_ai.generate_text = AsyncMock(return_value=json.dumps({
+                "chapters": [
+                    {"title": "第一章：开端", "summary": "主角登场", "key_events": ["穿越"]},
+                    {"title": "第二章：觉醒", "summary": "发现能力", "key_events": ["获得系统"]},
+                ]
+            }, ensure_ascii=False))
+            tools = make_unified_tools(db=mock_db, project=mock_project)
+            outline_tool = next(t for t in tools if t.name == "generate_chapter_outline")
+            result = await outline_tool.ainvoke({
+                "topic": "一个穿越到修仙世界的故事",
+                "chapter_count": 2,
+            })
+            parsed = json.loads(result)
+            assert "chapters" in parsed
+            assert len(parsed["chapters"]) == 2
+            assert "title" in parsed["chapters"][0]
+
+    @pytest.mark.asyncio
+    async def test_chapter_outline_handles_invalid_json(self, mock_db, mock_project):
+        """generate_chapter_outline should handle non-JSON LLM output gracefully."""
+        with patch("app.services.ai_service.ai_service") as mock_ai:
+            mock_ai.generate_text = AsyncMock(return_value="这是第一章的标题\n这是第二章的标题")
+            tools = make_unified_tools(db=mock_db, project=mock_project)
+            outline_tool = next(t for t in tools if t.name == "generate_chapter_outline")
+            result = await outline_tool.ainvoke({"topic": "测试"})
+            parsed = json.loads(result)
+            assert "chapters" in parsed
