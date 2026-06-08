@@ -109,7 +109,7 @@ def make_asset_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
 def make_unified_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
     """Create tools for the unified AI assistant.
 
-    Includes all asset tools plus story_qa and generate_chapter_outline.
+    Includes all asset tools plus story_qa.
     """
     from app.services.ai_service import ai_service
 
