@@ -112,3 +112,33 @@ class TestChapterOutlineTool:
             assert "chapters" in parsed
             assert parsed["chapters"] == []
             assert len(parsed.get("notes", [])) > 0
+
+
+class TestUnifiedGraph:
+    """Test the unified agent graph construction."""
+
+    def test_build_unified_graph_exists(self):
+        """build_unified_graph should be importable."""
+        from app.services.langchain_agent.graph import build_unified_graph
+        assert callable(build_unified_graph)
+
+    def test_unified_graph_has_system_prompt(self):
+        """Unified graph should use a system prompt that mentions all tools."""
+        from app.services.langchain_agent.graph import UNIFIED_SYSTEM_PROMPT
+        assert "draft_character_actions" in UNIFIED_SYSTEM_PROMPT
+        assert "draft_world_setting_update" in UNIFIED_SYSTEM_PROMPT
+        assert "story_qa" in UNIFIED_SYSTEM_PROMPT
+        assert "generate_chapter_outline" in UNIFIED_SYSTEM_PROMPT
+        assert "query_characters" in UNIFIED_SYSTEM_PROMPT
+        assert "query_world_setting" in UNIFIED_SYSTEM_PROMPT
+
+    def test_build_unified_graph_returns_compiled_graph(self):
+        """build_unified_graph should return a compiled graph object."""
+        from app.services.langchain_agent.graph import build_unified_graph
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = MagicMock()
+        mock_tools = [MagicMock()]
+        graph = build_unified_graph(tools=mock_tools, llm=mock_llm)
+        assert graph is not None
+        # Compiled graph should have an ainvoke method
+        assert hasattr(graph, "ainvoke")
