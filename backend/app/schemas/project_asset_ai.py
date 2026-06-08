@@ -1,5 +1,5 @@
 """Schemas for project asset AI endpoints (file upload, analyze, apply)."""
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -98,7 +98,7 @@ class CharacterApplyResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 class ChapterOutlineItem(BaseModel):
-    title: str
+    title: str = Field(max_length=200)
     summary: str = ""
     key_events: list[str] = Field(default_factory=list)
 
@@ -113,7 +113,7 @@ class ChapterOutlineResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 class UnifiedAssistantRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=8000)
     session_id: str | None = None
     file_ids: list[str] = Field(default_factory=list)
     model_provider: str | None = None
@@ -122,7 +122,7 @@ class UnifiedAssistantRequest(BaseModel):
 class ToolCallResult(BaseModel):
     tool_name: str
     result: dict[str, Any] = Field(default_factory=dict)
-    status: str = "success"  # "success" | "error"
+    status: Literal["success", "error"] = "success"
 
 class ApplyAction(BaseModel):
     action_type: str  # "create_character" | "update_character" | "update_world_setting" | "create_chapters"
@@ -135,7 +135,7 @@ class UnifiedAssistantResponse(BaseModel):
     apply_actions: list[ApplyAction] = Field(default_factory=list)
 
 class ApplyChaptersRequest(BaseModel):
-    chapters: list[ChapterOutlineItem]
+    chapters: list[ChapterOutlineItem] = Field(max_length=50)
 
 class ApplyChaptersResponse(BaseModel):
     created_chapters: list[dict[str, Any]] = Field(default_factory=list)
