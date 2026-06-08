@@ -10,6 +10,10 @@ import type {
   StoryQAResponse,
   DoctorReport,
   RoutingProfilesResponse,
+  UnifiedAssistantPayload,
+  UnifiedAssistantResponse,
+  ApplyChaptersPayload,
+  ApplyChaptersResponse,
 } from '@/types/api'
 import { apiClient } from '@/lib/api-client'
 
@@ -211,7 +215,7 @@ export async function streamContinuationPipeline(
 
 export async function debugContinuationPipeline(payload: AIGeneratePayload) {
   const { data } = await apiClient.post<AIContinuationDebugResponse>('/ai/continuation/debug', payload, {
-    timeout: 300_000,
+    timeout: 90_000,
   })
   return data
 }
@@ -313,6 +317,30 @@ export async function askStoryQA(payload: {
   return data
 }
 
+// -- Unified AI Assistant --
+
+export async function sendUnifiedAssistantMessage(
+  projectId: string,
+  payload: UnifiedAssistantPayload,
+): Promise<UnifiedAssistantResponse> {
+  const { data } = await apiClient.post<UnifiedAssistantResponse>(
+    `/projects/${projectId}/ai-assistant/chat`,
+    payload,
+  )
+  return data
+}
+
+export async function applyChapters(
+  projectId: string,
+  payload: ApplyChaptersPayload,
+): Promise<ApplyChaptersResponse> {
+  const { data } = await apiClient.post<ApplyChaptersResponse>(
+    `/projects/${projectId}/ai-assistant/apply-chapters`,
+    payload,
+  )
+  return data
+}
+
 export function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === 'AbortError'
 }
@@ -359,7 +387,11 @@ export function getReadableAIErrorMessage(error: unknown, options?: { pipeline?:
     return options?.pipeline ? '已停止本次 Pipeline 续写' : '已停止本次 AI 续写'
   }
 
-  const message = error instanceof Error ? error.message : ''
+  // Try to extract backend error detail from axios error response
+  const axiosData = (error as any)?.response?.data?.error?.details
+    ?? (error as any)?.response?.data?.detail
+    ?? (error as any)?.response?.data?.error?.message
+  const message = axiosData || (error instanceof Error ? error.message : '')
   if (/NoneType|attribute 'find'|Pipeline 请求失败/i.test(message)) {
     if (options?.debug) {
       return 'Pipeline 调试失败：上下文数据不完整，请先检查上一章或当前章节正文。'

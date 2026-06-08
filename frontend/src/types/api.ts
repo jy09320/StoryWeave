@@ -747,3 +747,48 @@ export interface StepModelOverrides {
   reviser?: { model_id?: string; provider?: string }
   observer?: { model_id?: string; provider?: string }
 }
+
+// ---------------------------------------------------------------------------
+// Unified AI Assistant
+// ---------------------------------------------------------------------------
+
+export interface UnifiedAssistantPayload {
+  message: string
+  session_id?: string
+  file_ids?: string[]
+  model_provider?: string | null
+  model_id?: string | null
+}
+
+export interface ToolCallResult {
+  tool_name: string
+  result: Record<string, unknown>
+  status: 'success' | 'error'
+}
+
+export interface ApplyAction {
+  action_type: 'create_character' | 'update_character' | 'update_world_setting' | 'create_chapters'
+  data: Record<string, unknown>
+  preview: Record<string, unknown>
+}
+
+export interface UnifiedAssistantResponse {
+  reply: string
+  tool_calls: ToolCallResult[]
+  apply_actions: ApplyAction[]
+}
+
+export interface ChapterOutlineItem {
+  title: string
+  summary?: string
+  key_events?: string[]
+}
+
+export interface ApplyChaptersPayload {
+  chapters: ChapterOutlineItem[]
+}
+
+export interface ApplyChaptersResponse {
+  created_chapters: { id: string; title: string }[]
+  errors: string[]
+}
