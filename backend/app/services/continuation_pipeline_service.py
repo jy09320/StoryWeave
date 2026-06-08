@@ -81,19 +81,46 @@ class ContinuationPipelineService:
         if not loaded_context:
             raise RuntimeError("Project generation context not found")
 
-        planner_started = perf_counter()
-        planner_started_at = self._trace_timestamp()
+        # --- Phase 1: Planner + Retriever-A (graph evidence) run concurrently ---
+        concurrent_started = perf_counter()
+        concurrent_started_at = self._trace_timestamp()
         await self._emit_progress(
             progress_callback,
-            trace=self._build_running_trace(trace, step_key="planner", label="分析承接点", started_at=planner_started_at),
+            trace=self._build_running_trace(trace, step_key="planner", label="分析承接点", started_at=concurrent_started_at),
             step_key="planner",
             status="running",
         )
-        plan = await continuation_planner_service.plan(
-            db,
-            request=request,
-            loaded_context=loaded_context,
+        await self._emit_progress(
+            progress_callback,
+            trace=self._build_running_trace(trace, step_key="retriever", label="检索相关剧情", started_at=concurrent_started_at),
+            step_key="retriever",
+            status="running",
         )
+
+        chapter = loaded_context.get("chapter")
+        recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
+        story_memory: ProjectStoryMemory | None = loaded_context.get("story_memory")
+
+        planner_task = asyncio.create_task(
+            continuation_planner_service.plan(db, request=request, loaded_context=loaded_context)
+        )
+        retriever_a_task = asyncio.create_task(
+            context_retrieval_service.retrieve_graph_evidence_only(
+                db,
+                project_id=request["project_id"],
+                chapter=chapter,
+                text=request.get("user_text") or "",
+                instruction=request.get("user_instruction") or "",
+                recent_memories=recent_memories,
+                story_memory=story_memory,
+            )
+        )
+
+        plan, graph_evidence = await asyncio.gather(planner_task, retriever_a_task)
+        concurrent_finished_at = self._trace_timestamp()
+        concurrent_duration_ms = self._elapsed_ms(concurrent_started)
+
+        # --- Planner trace (portion of concurrent phase) ---
         planner_fallbacks: list[str] = []
         if (plan.get("metadata") or {}).get("source") == "default":
             planner_fallbacks.append("planner:default")
@@ -103,9 +130,9 @@ class ContinuationPipelineService:
                 step_key="planner",
                 label="分析承接点",
                 status="completed",
-                started_at=planner_started_at,
-                finished_at=self._trace_timestamp(),
-                duration_ms=self._elapsed_ms(planner_started),
+                started_at=concurrent_started_at,
+                finished_at=concurrent_finished_at,
+                duration_ms=concurrent_duration_ms,
                 input_summary={
                     "has_user_text": bool(self._safe_text(user_text)),
                     "instruction_length": len(user_instruction or ""),
@@ -117,32 +144,30 @@ class ContinuationPipelineService:
         )
         await self._emit_progress(progress_callback, trace=trace, step_key="planner", status=trace[-1]["status"])
 
-        retriever_started = perf_counter()
-        retriever_started_at = self._trace_timestamp()
-        await self._emit_progress(
-            progress_callback,
-            trace=self._build_running_trace(trace, step_key="retriever", label="检索相关剧情", started_at=retriever_started_at),
-            step_key="retriever",
-            status="running",
-        )
-        retrieval = await self._retrieve_context_materials(
+        # --- Phase 2: Retriever-B (document chunks) depends on plan ---
+        retriever_b_started = perf_counter()
+        retrieval = await self._retrieve_document_chunks(
             db,
             request=request,
             loaded_context=loaded_context,
             plan=plan,
             fallbacks=fallbacks,
         )
+        retrieval["graph_evidence"] = graph_evidence
+
         retrieval_fallbacks = [item for item in fallbacks if item.startswith("retriever:")]
+        retriever_total_ms = concurrent_duration_ms + self._elapsed_ms(retriever_b_started)
         trace.append(
             self._build_trace_step(
                 step_key="retriever",
                 label="检索相关剧情",
-                status="completed" if retrieval.get("chunks") or retrieval.get("query_terms") else "skipped",
-                started_at=retriever_started_at,
+                status="completed" if retrieval.get("chunks") or retrieval.get("query_terms") or graph_evidence else "skipped",
+                started_at=concurrent_started_at,
                 finished_at=self._trace_timestamp(),
-                duration_ms=self._elapsed_ms(retriever_started),
+                duration_ms=retriever_total_ms,
                 input_summary={
                     "writing_goal": self._clip_text(self._safe_text(plan.get("writing_goal")), limit=120),
+                    "concurrent_with_planner": True,
                 },
                 output_summary=self._summarize_retrieval(retrieval),
                 fallbacks=retrieval_fallbacks,
@@ -462,7 +487,7 @@ class ContinuationPipelineService:
             },
         ]
 
-    async def _retrieve_context_materials(
+    async def _retrieve_document_chunks(
         self,
         db: AsyncSession,
         *,
@@ -471,6 +496,11 @@ class ContinuationPipelineService:
         plan: dict[str, Any],
         fallbacks: list[str],
     ) -> dict[str, Any]:
+        """Retrieve document chunks (Retriever-B).
+
+        Depends on plan output (writing_goal, must_include) for query terms.
+        Graph evidence is handled separately via Retriever-A.
+        """
         chapter = loaded_context.get("chapter")
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
         story_memory: ProjectStoryMemory | None = loaded_context.get("story_memory")
@@ -497,6 +527,8 @@ class ContinuationPipelineService:
                 story_memory=story_memory,
                 limit=retrieval_limit,
             )
+            # Remove graph_evidence since it's handled by Retriever-A
+            retrieval.pop("graph_evidence", None)
         except Exception as exc:
             logger.warning("Continuation retrieval failed, using empty chunk result: %s", exc)
             fallbacks.append("retriever:empty_chunks")

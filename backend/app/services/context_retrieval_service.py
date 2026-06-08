@@ -80,6 +80,38 @@ class ContextRetrievalService:
         "open_loop": 1.5,
     }
 
+    async def retrieve_graph_evidence_only(
+        self,
+        db: AsyncSession,
+        *,
+        project_id: str,
+        chapter: Chapter | None,
+        text: str,
+        instruction: str,
+        recent_memories: list[ChapterMemory] | None = None,
+        story_memory: ProjectStoryMemory | None = None,
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Retrieve graph evidence only (entities, events, relations, open_loops).
+
+        This method is designed to run concurrently with the Planner since
+        graph evidence does NOT depend on Planner output.
+        """
+        query_terms = self._build_query_terms(
+            chapter=chapter,
+            text=text,
+            instruction=instruction,
+            recent_memories=recent_memories or [],
+            story_memory=story_memory,
+        )
+        return await self._retrieve_graph_evidence(
+            db,
+            project_id=project_id,
+            chapter=chapter,
+            query_terms=query_terms,
+            limit=max(3, min(limit, 6)),
+        )
+
     async def retrieve_for_generation(
         self,
         db: AsyncSession,
@@ -294,6 +326,12 @@ class ContextRetrievalService:
             loop_stmt = loop_stmt.where(StoryOpenLoop.last_seen_chapter_order <= current_order)
 
         # --- Execute all 4 queries concurrently ---
+        # NOTE: asyncio.gather uses fail-fast semantics by default (no
+        # return_exceptions=True).  If any one of the four queries raises, the
+        # exception propagates immediately and the remaining tasks are
+        # cancelled.  This is intentional — partial graph evidence could
+        # silently omit critical context, so it is safer to let the caller
+        # handle the error.
         entity_result, event_result, relation_result, loop_result = await asyncio.gather(
             db.execute(entity_stmt),
             db.execute(event_stmt),
