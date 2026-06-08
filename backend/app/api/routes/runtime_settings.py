@@ -22,6 +22,7 @@ from app.schemas.project import (
     AIModelOptionResponse,
 )
 from app.services.ai_service import ai_service
+from app.services.doctor_service import run_doctor
 from app.services.model_cards import (
     get_provider_preset,
     list_all_services,
@@ -29,6 +30,7 @@ from app.services.model_cards import (
     lookup_model,
 )
 from app.services.runtime_ai_config import mask_api_key, runtime_ai_config_service
+from app.services.step_model_router import get_routing_profiles
 
 router = APIRouter()
 
@@ -291,6 +293,43 @@ async def list_providers():
             for p in presets
         ]
     }
+
+
+@router.post("/runtime-settings/doctor")
+async def run_doctor_diagnostics(
+    config_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Run comprehensive API diagnostics."""
+    if config_id:
+        config_obj = await runtime_ai_config_service.get_config_by_id(db, config_id, current_user.id)
+        if not config_obj:
+            raise HTTPException(status_code=404, detail="Config not found")
+        provider = config_obj.provider
+        model_id = config_obj.model_id
+        base_url = config_obj.base_url
+        api_key = config_obj.api_key
+    else:
+        config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
+        provider = str(config["provider"] or "openai")
+        model_id = str(config["model_id"] or "gpt-4o")
+        base_url = config["base_url"]
+        api_key = config["api_key"]
+
+    result = await run_doctor(
+        provider=provider,
+        model_id=model_id,
+        base_url=str(base_url) if base_url else None,
+        api_key=str(api_key) if api_key else None,
+    )
+    return result
+
+
+@router.get("/runtime-settings/routing-profiles")
+async def list_routing_profiles():
+    """List available per-step routing profiles."""
+    return {"profiles": get_routing_profiles()}
 
 
 @router.post("/runtime-settings/capabilities/check", response_model=AIRuntimeCapabilityCheckResponse)

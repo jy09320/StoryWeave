@@ -338,6 +338,40 @@ export async function listProviders() {
   return data.providers
 }
 
+// -- Doctor Diagnostics --
+
+export interface DoctorCheck {
+  name: string
+  status: 'ok' | 'warning' | 'error' | 'info'
+  message: string
+  detail?: unknown
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[]
+  overall: 'ok' | 'warning' | 'error'
+  recommendations: string[]
+}
+
+export async function runDoctor(configId?: string) {
+  const params = configId ? { config_id: configId } : undefined
+  const { data } = await apiClient.post<DoctorReport>('/ai/runtime-settings/doctor', {}, { params, timeout: 60_000 })
+  return data
+}
+
+// -- Routing Profiles --
+
+export interface RoutingProfile {
+  id: string
+  description: string
+  steps: Record<string, { model_id?: string; provider?: string }>
+}
+
+export async function listRoutingProfiles() {
+  const { data } = await apiClient.get<{ profiles: RoutingProfile[] }>('/ai/runtime-settings/routing-profiles')
+  return data.profiles
+}
+
 export function getReadableAIErrorMessage(error: unknown, options?: { pipeline?: boolean; debug?: boolean }) {
   if (isAbortError(error) || isStreamAbortedError(error)) {
     return options?.pipeline ? '已停止本次 Pipeline 续写' : '已停止本次 AI 续写'

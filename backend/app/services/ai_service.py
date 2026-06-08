@@ -20,6 +20,7 @@ from app.services.llm_resilience import (
     stream_with_salvage,
     with_transient_retry,
 )
+from app.services.llm_error_wrapper import wrap_llm_error
 from app.services.model_cards import clamp_temperature, get_max_output, guess_service_from_base_url
 from app.services.runtime_ai_config import runtime_ai_config_service
 
@@ -1058,8 +1059,18 @@ class AIService:
             logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
         async def _call():
-            if provider == "anthropic":
-                return await self.generate_text_anthropic(
+            try:
+                if provider == "anthropic":
+                    return await self.generate_text_anthropic(
+                        api_key=api_key,
+                        base_url=base_url,
+                        text=text,
+                        instruction=instruction,
+                        model=resolved_model_id,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                return await self._generate_openai_non_stream_text(
                     api_key=api_key,
                     base_url=base_url,
                     text=text,
@@ -1068,15 +1079,10 @@ class AIService:
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-            return await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            except Exception as exc:
+                raise RuntimeError(wrap_llm_error(
+                    exc, provider=service, model=resolved_model_id, base_url=str(base_url),
+                )) from exc
 
         return await with_transient_retry(_call, label=f"plain-{provider}")
 
