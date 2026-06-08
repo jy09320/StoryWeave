@@ -294,6 +294,8 @@ export interface AIGeneratePayload {
   temperature?: number
   max_tokens?: number
   revision_mode?: 'auto' | 'polish' | 'rewrite' | 'rework' | 'anti-detect' | 'spot-fix'
+  routing_profile?: string
+  step_overrides?: StepModelOverrides
 }
 
 export interface ModelCard {
@@ -699,4 +701,47 @@ export interface CharacterChatRequest {
   message: string
   project_id?: string | null
   model_id?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Doctor diagnostics
+// ---------------------------------------------------------------------------
+
+export interface DoctorCheck {
+  name: string
+  status: 'ok' | 'warning' | 'error'
+  message: string
+  detail?: string | null
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[]
+  overall: 'ok' | 'warning' | 'error'
+  recommendations: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Routing profiles
+// ---------------------------------------------------------------------------
+
+export interface RoutingProfileStep {
+  model_id?: string
+}
+
+export interface RoutingProfile {
+  description: string
+  steps: Record<string, RoutingProfileStep>
+}
+
+export interface RoutingProfilesResponse {
+  profiles: Record<string, RoutingProfile>
+}
+
+export interface StepModelOverrides {
+  planner?: { model_id?: string; provider?: string }
+  retriever?: { model_id?: string; provider?: string }
+  writer?: { model_id?: string; provider?: string }
+  checker?: { model_id?: string; provider?: string }
+  reviser?: { model_id?: string; provider?: string }
+  observer?: { model_id?: string; provider?: string }
 }
