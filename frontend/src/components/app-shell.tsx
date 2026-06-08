@@ -1432,6 +1432,7 @@ export function AppShell() {
     }
 
     setIsPipelineDebugLoading(true)
+    toast.info('正在运行深度诊断，包含 Planner / Writer / Checker 三步 LLM 调用，请耐心等待约 30-60 秒…')
     try {
       const result = await debugContinuationPipeline(payload)
       setPipelineDebug(result)
@@ -2522,7 +2523,7 @@ export function AppShell() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                 {isProjectScoped ? (
                   <>
                     {isEditorRoute ? (
