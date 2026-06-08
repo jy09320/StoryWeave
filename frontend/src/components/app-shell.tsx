@@ -39,7 +39,7 @@ import {
   type EditorUtilityContext,
 } from '@/lib/editor-utility-context'
 import { formatDate } from '@/lib/format'
-import { debugContinuationPipeline, getAIContextPreview, getAIRetrievalPreview, getAIRuntimeSettings, getReadableAIErrorMessage, isAbortError, listAIRuntimeModels, normalizeAIError, streamContinuationPipeline, streamGenerate, type AIModelOption } from '@/services/ai'
+import { debugContinuationPipeline, getAIContextPreview, getAIRetrievalPreview, getAIRuntimeSettings, getReadableAIErrorMessage, isAbortError, listAIRuntimeModels, listModelCards, normalizeAIError, streamContinuationPipeline, streamGenerate, type AIModelOption } from '@/services/ai'
 import { getProject } from '@/services/projects'
 import type { AIGeneratePayload, AIContextPreviewResponse, AIContinuationDebugResponse, AIContinuationGenerateResponse, AIContinuationTraceStep, AIRetrievalPreviewResponse, ProjectDetail } from '@/types/api'
 import { useAuth } from '@/contexts/auth-context'
@@ -514,6 +514,7 @@ export function AppShell() {
     typeof window === 'undefined' ? null : readEditorAIDraftContext(),
   )
   const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
+  const [modelCards, setModelCards] = useState<Map<string, import('@/types/api').ModelCard>>(new Map())
   const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [isShortcutMenuOpen, setIsShortcutMenuOpen] = useState(false)
   const [aiState, setAIState] = useState<AIComposerState>(DEFAULT_AI_COMPOSER_STATE)
@@ -1070,8 +1071,17 @@ export function AppShell() {
   async function handleLoadModels() {
     setIsLoadingModels(true)
     try {
-      const response = await listAIRuntimeModels()
+      const [response, cards] = await Promise.all([
+        listAIRuntimeModels(),
+        listModelCards().catch(() => []),
+      ])
       setAvailableModels(response.models)
+      const cardMap = new Map<string, import('@/types/api').ModelCard>()
+      for (const card of cards) {
+        cardMap.set(card.id, card)
+        cardMap.set(card.id.toLowerCase(), card)
+      }
+      setModelCards(cardMap)
       toast.success(`已获取 ${response.models.length} 个可用模型`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '获取模型列表失败')
@@ -1701,7 +1711,7 @@ export function AppShell() {
                       <CaretDown className="ml-1 size-3 shrink-0 transition" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent side="top" align="start" className="w-[280px] p-2">
+                  <DropdownMenuContent side="top" align="start" className="w-[320px] p-2">
                     <div className="flex items-center justify-between px-1 pb-1.5">
                       <DropdownMenuLabel className="px-0 py-0">可用模型</DropdownMenuLabel>
                       <button
@@ -1723,14 +1733,42 @@ export function AppShell() {
                         <div className="space-y-0.5">
                           {availableModels.map((model) => {
                             const isSelected = model.id === selectedModelId
+                            const card = modelCards.get(model.id) || modelCards.get(model.id.toLowerCase())
                             return (
                               <DropdownMenuItem
                                 key={model.id}
                                 onSelect={() => handleSelectModel(model.id)}
-                                className={isSelected ? 'bg-emerald-50 text-emerald-700 focus:bg-emerald-50 focus:text-emerald-700' : ''}
+                                className={clsx(
+                                  'flex-col items-start gap-0.5',
+                                  isSelected ? 'bg-emerald-50 text-emerald-700 focus:bg-emerald-50 focus:text-emerald-700' : '',
+                                )}
                               >
-                                <span className="truncate">{model.id}</span>
-                                {isSelected && <Check className="ml-auto size-3.5 shrink-0" />}
+                                <div className="flex w-full items-center gap-2">
+                                  <span className="truncate text-sm font-medium">{card?.display_name || model.id}</span>
+                                  {isSelected && <Check className="ml-auto size-3.5 shrink-0" />}
+                                </div>
+                                {card && (
+                                  <div className="flex flex-wrap gap-1">
+                                    <span className="text-[10px] text-muted-foreground">{card.provider}</span>
+                                    <span className="text-[10px] text-muted-foreground">·</span>
+                                    <span className="text-[10px] text-muted-foreground">
+                                      {card.max_output >= 1000 ? `${Math.round(card.max_output / 1000)}K` : card.max_output} out
+                                    </span>
+                                    <span className="text-[10px] text-muted-foreground">·</span>
+                                    <span className="text-[10px] text-muted-foreground">
+                                      {card.context_window >= 1000 ? `${Math.round(card.context_window / 1000)}K` : card.context_window} ctx
+                                    </span>
+                                    {card.temperature != null && (
+                                      <>
+                                        <span className="text-[10px] text-muted-foreground">·</span>
+                                        <span className="text-[10px] text-amber-600">temp={card.temperature}</span>
+                                      </>
+                                    )}
+                                    {card.capabilities.includes('reasoning') && (
+                                      <span className="rounded bg-purple-100 px-1 text-[10px] text-purple-600">推理</span>
+                                    )}
+                                  </div>
+                                )}
                               </DropdownMenuItem>
                             )
                           })}
