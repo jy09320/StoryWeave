@@ -296,6 +296,30 @@ export interface AIGeneratePayload {
   revision_mode?: 'auto' | 'polish' | 'rewrite' | 'rework' | 'anti-detect' | 'spot-fix'
 }
 
+export interface ModelCard {
+  id: string
+  display_name: string
+  provider: string
+  max_output: number
+  context_window: number
+  temperature: number | null
+  temperature_range: [number, number]
+  capabilities: string[]
+  status: string
+}
+
+export interface ProviderPreset {
+  id: string
+  label: string
+  base_url: string
+  api_format: string
+  temperature_range: [number, number]
+  default_temperature: number
+  writing_temperature: number
+  temperature_hint: string
+  requires_api_key: boolean
+}
+
 export interface AIContextPreviewSection {
   title: string
   content: string

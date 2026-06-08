@@ -20,6 +20,7 @@ from app.services.llm_resilience import (
     stream_with_salvage,
     with_transient_retry,
 )
+from app.services.model_cards import clamp_temperature, get_max_output, guess_service_from_base_url
 from app.services.runtime_ai_config import runtime_ai_config_service
 
 logger = logging.getLogger(__name__)
@@ -589,20 +590,46 @@ class AIService:
         provider = requested_provider or str(config["provider"] or "openai")
         model_id = requested_model_id or str(config["model_id"] or "gpt-4o")
 
+        # Guess service from base_url if provider is generic
+        base_url = config.get("base_url") or (settings.ANTHROPIC_BASE_URL if provider == "anthropic" else settings.OPENAI_BASE_URL)
+        service = provider
+        if provider in ("openai", "openai_compatible", "custom"):
+            guessed = guess_service_from_base_url(str(base_url) if base_url else None)
+            if guessed:
+                service = guessed
+
         if provider == "anthropic":
             return {
                 "provider": provider,
                 "model_id": model_id,
                 "api_key": settings.ANTHROPIC_API_KEY,
                 "base_url": settings.ANTHROPIC_BASE_URL,
+                "service": "anthropic",
             }
 
         return {
             "provider": provider,
             "model_id": model_id,
             "api_key": str(config["api_key"] or settings.OPENAI_API_KEY),
-            "base_url": str(config["base_url"] or settings.OPENAI_BASE_URL) if (config["base_url"] or settings.OPENAI_BASE_URL) else None,
+            "base_url": str(base_url) if base_url else None,
+            "service": service,
         }
+
+    def _apply_model_card_constraints(
+        self,
+        service: str | None,
+        model_id: str | None,
+        temperature: float,
+        max_tokens: int,
+    ) -> tuple[float, int, bool]:
+        """Apply model card constraints to temperature and max_tokens.
+
+        Returns (clamped_temperature, capped_max_tokens, temperature_was_clamped).
+        """
+        clamped_temp, was_clamped = clamp_temperature(service, model_id, temperature)
+        max_output = get_max_output(model_id, service)
+        capped_tokens = min(max_tokens, max_output)
+        return clamped_temp, capped_tokens, was_clamped
 
     def _extract_openai_delta_text(self, chunk: object) -> list[str]:
         choices = getattr(chunk, "choices", None) or []
@@ -966,6 +993,14 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
+
+        # Apply model card constraints
+        temperature, max_tokens, temp_clamped = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
+        if temp_clamped:
+            logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
         async def _raw_stream():
             if provider == "anthropic":
@@ -1013,6 +1048,14 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
+
+        # Apply model card constraints
+        temperature, max_tokens, temp_clamped = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
+        if temp_clamped:
+            logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
         async def _call():
             if provider == "anthropic":

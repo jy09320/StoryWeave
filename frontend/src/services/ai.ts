@@ -5,6 +5,8 @@ import type {
   AIContinuationGenerateResponse,
   AIContinuationTraceStep,
   AIRetrievalPreviewResponse,
+  ModelCard,
+  ProviderPreset,
   StoryQAResponse,
 } from '@/types/api'
 import { apiClient } from '@/lib/api-client'
@@ -312,6 +314,28 @@ export function normalizeAIError(error: unknown) {
   }
 
   return error instanceof Error ? error : new Error('AI 生成失败')
+}
+
+// -- Model Card APIs --
+
+export async function listModelCards(service?: string) {
+  const params = service ? { service } : undefined
+  const { data } = await apiClient.get<{ models: ModelCard[] }>('/ai/runtime-settings/model-cards', { params })
+  return data.models
+}
+
+export async function getModelCard(modelId: string, service?: string) {
+  const params = service ? { service } : undefined
+  const { data } = await apiClient.get<ModelCard & { provider_preset: ProviderPreset | null }>(
+    `/ai/runtime-settings/model-cards/${modelId}`,
+    { params },
+  )
+  return data
+}
+
+export async function listProviders() {
+  const { data } = await apiClient.get<{ providers: ProviderPreset[] }>('/ai/runtime-settings/providers')
+  return data.providers
 }
 
 export function getReadableAIErrorMessage(error: unknown, options?: { pipeline?: boolean; debug?: boolean }) {

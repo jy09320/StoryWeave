@@ -1,10 +1,12 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Spinner, X } from '@phosphor-icons/react'
 import { Link } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { AIModelOption } from '@/services/ai'
+import { listModelCards } from '@/services/ai'
+import type { ModelCard } from '@/types/api'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -17,6 +19,36 @@ interface ModelPickerDialogProps {
   onSelect: (modelId: string) => void
 }
 
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${Math.round(n / 1000)}K`
+  return String(n)
+}
+
+function ModelCardBadges({ card }: { card: ModelCard | null }) {
+  if (!card) return null
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      <span className="rounded-full bg-muted/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+        输出上限 {formatTokenCount(card.max_output)}
+      </span>
+      <span className="rounded-full bg-muted/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+        上下文 {formatTokenCount(card.context_window)}
+      </span>
+      {card.temperature != null && (
+        <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-600">
+          temp 固定 {card.temperature}
+        </span>
+      )}
+      {card.capabilities.includes('reasoning') && (
+        <span className="rounded-full bg-purple-500/10 px-2 py-0.5 text-[10px] text-purple-600">
+          推理
+        </span>
+      )}
+    </div>
+  )
+}
+
 export function ModelPickerDialog({
   open,
   onOpenChange,
@@ -27,6 +59,24 @@ export function ModelPickerDialog({
   onRefresh,
   onSelect,
 }: ModelPickerDialogProps) {
+  const [modelCards, setModelCards] = useState<Map<string, ModelCard>>(new Map())
+
+  useEffect(() => {
+    if (!open) return
+    listModelCards().then((cards) => {
+      const map = new Map<string, ModelCard>()
+      for (const card of cards) {
+        map.set(card.id, card)
+        // Also index by lowercase for fuzzy matching
+        map.set(card.id.toLowerCase(), card)
+      }
+      setModelCards(map)
+    }).catch(() => { /* ignore */ })
+  }, [open])
+
+  function findCard(modelId: string): ModelCard | null {
+    return modelCards.get(modelId) || modelCards.get(modelId.toLowerCase()) || null
+  }
   useEffect(() => {
     if (!open) {
       return
@@ -121,11 +171,15 @@ export function ModelPickerDialog({
                         onOpenChange(false)
                       }}
                     >
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium">{model.id}</div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {model.owned_by?.trim() ? `来源：${model.owned_by}` : '已连接模型'}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">
+                          {findCard(model.id)?.display_name || model.id}
                         </div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {model.owned_by?.trim() ? `来源：${model.owned_by}` : '已连接模型'}
+                          {findCard(model.id) && ` · ${findCard(model.id)!.provider}`}
+                        </div>
+                        <ModelCardBadges card={findCard(model.id)} />
                       </div>
                       <div className="shrink-0 text-xs">{isSelected ? '当前使用' : '切换'}</div>
                     </button>

@@ -22,6 +22,12 @@ from app.schemas.project import (
     AIModelOptionResponse,
 )
 from app.services.ai_service import ai_service
+from app.services.model_cards import (
+    get_provider_preset,
+    list_all_services,
+    list_models_for_service,
+    lookup_model,
+)
 from app.services.runtime_ai_config import mask_api_key, runtime_ai_config_service
 
 router = APIRouter()
@@ -208,6 +214,83 @@ async def list_ai_runtime_models(
         key=lambda item: item.id,
     )
     return AIModelListResponse(provider=provider, source="remote", models=items)
+
+
+@router.get("/runtime-settings/model-cards")
+async def list_model_cards(service: str | None = None):
+    """List model cards. If service is provided, filter by provider."""
+    if service:
+        cards = list_models_for_service(service)
+    else:
+        from app.services.model_cards import MODEL_CARDS
+        cards = [c for c in MODEL_CARDS.values() if c.status == "active"]
+    return {
+        "models": [
+            {
+                "id": c.id,
+                "display_name": c.display_label,
+                "provider": c.provider,
+                "max_output": c.max_output,
+                "context_window": c.context_window,
+                "temperature": c.temperature,
+                "temperature_range": list(c.temperature_range),
+                "capabilities": list(c.capabilities),
+                "status": c.status,
+            }
+            for c in cards
+        ]
+    }
+
+
+@router.get("/runtime-settings/model-cards/{model_id}")
+async def get_model_card(model_id: str, service: str | None = None):
+    """Get a specific model card by ID."""
+    card = lookup_model(model_id, service)
+    if not card:
+        raise HTTPException(status_code=404, detail=f"Model card not found: {model_id}")
+    preset = get_provider_preset(card.provider)
+    return {
+        "id": card.id,
+        "display_name": card.display_label,
+        "provider": card.provider,
+        "max_output": card.max_output,
+        "context_window": card.context_window,
+        "temperature": card.temperature,
+        "temperature_range": list(card.temperature_range),
+        "capabilities": list(card.capabilities),
+        "status": card.status,
+        "provider_preset": {
+            "id": preset.id,
+            "label": preset.label,
+            "base_url": preset.base_url,
+            "temperature_range": list(preset.temperature_range),
+            "default_temperature": preset.default_temperature,
+            "writing_temperature": preset.writing_temperature,
+            "temperature_hint": preset.temperature_hint,
+        } if preset else None,
+    }
+
+
+@router.get("/runtime-settings/providers")
+async def list_providers():
+    """List all provider presets with their configurations."""
+    presets = list_all_services()
+    return {
+        "providers": [
+            {
+                "id": p.id,
+                "label": p.label,
+                "base_url": p.base_url,
+                "api_format": p.api_format,
+                "temperature_range": list(p.temperature_range),
+                "default_temperature": p.default_temperature,
+                "writing_temperature": p.writing_temperature,
+                "temperature_hint": p.temperature_hint,
+                "requires_api_key": p.requires_api_key,
+            }
+            for p in presets
+        ]
+    }
 
 
 @router.post("/runtime-settings/capabilities/check", response_model=AIRuntimeCapabilityCheckResponse)
