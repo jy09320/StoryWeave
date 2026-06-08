@@ -15,7 +15,13 @@ from app.models.project import Character, Project, ProjectCharacter, WorldSettin
 from app.models.user import User
 from app.schemas.chat import AssetChatRequest
 from app.schemas.project_asset_ai import (
+    ApplyAction,
+    ApplyChaptersRequest,
+    ApplyChaptersResponse,
     ProjectAssetFileUploadResponse,
+    ToolCallResult,
+    UnifiedAssistantRequest,
+    UnifiedAssistantResponse,
     WorldSettingAnalyzeRequest,
     WorldSettingAnalyzeResponse,
     WorldSettingApplyRequest,
@@ -494,3 +500,134 @@ async def asset_chat(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---------------------------------------------------------------------------
+# Unified AI assistant (chat + apply-chapters)
+# ---------------------------------------------------------------------------
+
+@router.post("/{project_id}/ai-assistant/chat", response_model=UnifiedAssistantResponse)
+async def unified_assistant_chat(
+    project_id: str,
+    req: UnifiedAssistantRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """统一对话端点，自动识别意图并调用对应工具。"""
+    result = await db.execute(
+        select(Project)
+        .options(
+            selectinload(Project.project_characters).selectinload(ProjectCharacter.character),
+            selectinload(Project.world_setting),
+        )
+        .where(Project.id == project_id, Project.owner_id == current_user.id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Combine file contents
+    file_parts: list[str] = []
+    for fid in (req.file_ids or []):
+        stored = _file_store.get(fid)
+        if stored:
+            file_parts.append(stored)
+
+    user_message = req.message
+    if file_parts:
+        user_message = user_message + "\n\n" + "\n\n".join(file_parts) if user_message else "\n\n".join(file_parts)
+
+    # Create unified tools
+    from app.services.langchain_agent.tools.tool_definitions import make_unified_tools
+    tools = make_unified_tools(db=db, project=project)
+
+    # Build LLM
+    from app.services.ai_service import ai_service
+    from app.services.langchain_agent.graph import build_unified_graph
+    from langchain_core.messages import HumanMessage
+
+    try:
+        runtime = await ai_service.resolve_runtime_config(db, req.model_provider, req.model_id, current_user.id)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI 配置加载失败：{exc}")
+
+    provider = str(runtime["provider"])
+    model_id = str(runtime["model_id"])
+    api_key = runtime.get("api_key")
+    base_url = runtime.get("base_url")
+
+    if provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+        llm = ChatAnthropic(model=model_id, api_key=api_key, base_url=base_url, temperature=0.6, max_tokens=4096)
+    else:
+        from langchain_openai import ChatOpenAI
+        llm = ChatOpenAI(model=model_id, api_key=api_key, base_url=base_url, temperature=0.6, max_tokens=4096)
+
+    graph = build_unified_graph(tools, llm)
+
+    # Execute agent
+    messages = [HumanMessage(content=user_message)]
+    result = await graph.ainvoke({"messages": messages})
+
+    # Extract results
+    reply = ""
+    tool_calls = []
+
+    for msg in result["messages"]:
+        if hasattr(msg, "content") and msg.content:
+            if msg.type == "ai":
+                reply = msg.content
+        if hasattr(msg, "tool_calls") and msg.tool_calls:
+            for tc in msg.tool_calls:
+                tool_calls.append(ToolCallResult(
+                    tool_name=tc["name"],
+                    result=tc.get("args", {}),
+                    status="success",
+                ))
+
+    return UnifiedAssistantResponse(
+        reply=reply,
+        tool_calls=tool_calls,
+        apply_actions=[],
+    )
+
+
+@router.post("/{project_id}/ai-assistant/apply-chapters", response_model=ApplyChaptersResponse)
+async def apply_chapters(
+    project_id: str,
+    req: ApplyChaptersRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """批量创建章节。"""
+    project = await db.get(Project, project_id)
+    if not project or project.owner_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    from app.models.project import Chapter
+    created = []
+    errors = []
+
+    # Get max order_index
+    max_order = 0
+    existing = await db.execute(select(Chapter).where(Chapter.project_id == project_id))
+    for ch in existing.scalars():
+        if ch.order_index and ch.order_index > max_order:
+            max_order = ch.order_index
+
+    for i, item in enumerate(req.chapters):
+        try:
+            chapter = Chapter(
+                project_id=project_id,
+                title=item.title,
+                order_index=max_order + i + 1,
+                content="",
+            )
+            db.add(chapter)
+            await db.flush()
+            created.append({"id": chapter.id, "title": chapter.title})
+        except Exception as e:
+            errors.append(f"创建章节「{item.title}」失败: {str(e)}")
+
+    await db.commit()
+    return ApplyChaptersResponse(created_chapters=created, errors=errors)

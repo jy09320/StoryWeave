@@ -1,4 +1,6 @@
 """Schemas for project asset AI endpoints (file upload, analyze, apply)."""
+from typing import Any
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -104,3 +106,37 @@ class ChapterOutlineItem(BaseModel):
 class ChapterOutlineResult(BaseModel):
     chapters: list[ChapterOutlineItem] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Unified assistant
+# ---------------------------------------------------------------------------
+
+class UnifiedAssistantRequest(BaseModel):
+    message: str
+    session_id: str | None = None
+    file_ids: list[str] = Field(default_factory=list)
+    model_provider: str | None = None
+    model_id: str | None = None
+
+class ToolCallResult(BaseModel):
+    tool_name: str
+    result: dict[str, Any] = Field(default_factory=dict)
+    status: str = "success"  # "success" | "error"
+
+class ApplyAction(BaseModel):
+    action_type: str  # "create_character" | "update_character" | "update_world_setting" | "create_chapters"
+    data: dict[str, Any] = Field(default_factory=dict)
+    preview: dict[str, Any] = Field(default_factory=dict)
+
+class UnifiedAssistantResponse(BaseModel):
+    reply: str
+    tool_calls: list[ToolCallResult] = Field(default_factory=list)
+    apply_actions: list[ApplyAction] = Field(default_factory=list)
+
+class ApplyChaptersRequest(BaseModel):
+    chapters: list[ChapterOutlineItem]
+
+class ApplyChaptersResponse(BaseModel):
+    created_chapters: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)

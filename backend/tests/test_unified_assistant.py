@@ -147,3 +147,19 @@ class TestUnifiedGraph:
         graph = build_unified_graph(tools=[dummy_tool], llm=mock_llm)
         assert graph is not None
         assert hasattr(graph, "ainvoke")
+
+
+class TestUnifiedAssistantAPI:
+    """Test the unified assistant API endpoint."""
+
+    def test_unified_chat_endpoint_exists(self):
+        """The unified chat endpoint should be registered."""
+        from app.api.routes.project_asset_ai import router
+        routes = [r.path for r in router.routes]
+        assert any("ai-assistant/chat" in r for r in routes)
+
+    def test_apply_chapters_endpoint_exists(self):
+        """The apply-chapters endpoint should be registered."""
+        from app.api.routes.project_asset_ai import router
+        routes = [r.path for r in router.routes]
+        assert any("apply-chapters" in r for r in routes)
