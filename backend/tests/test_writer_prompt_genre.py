@@ -303,8 +303,8 @@ class TestWriterPromptStyleInjection:
         )
         assert "风格约束（必须遵循）" not in prompt
 
-    def test_style_injection_after_genre_rules(self, pipeline):
-        """Style constraint should appear after genre rules in the prompt."""
+    def test_genre_rules_before_style_injection(self, pipeline):
+        """Genre hard rules should appear before style constraints in the prompt."""
 
         class ProjectStub:
             genres = ["玄幻"]
@@ -329,7 +329,7 @@ class TestWriterPromptStyleInjection:
         style_pos = prompt.find("风格约束（必须遵循）")
         assert genre_pos >= 0, "Genre rules should be present"
         assert style_pos >= 0, "Style constraint should be present"
-        assert style_pos > genre_pos, "Style constraint should come after genre rules"
+        assert genre_pos < style_pos, "Genre rules should come before style constraints"
 
     def test_style_injection_before_user_task(self, pipeline):
         """Style constraint should appear before user task instruction."""

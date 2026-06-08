@@ -779,17 +779,6 @@ class ContinuationPipelineService:
             parts.append("首段结构硬约束：先写当前尾句之后立刻发生的动作、反应或观察，再推进到下一步线索。不要把视角拉回当前尾句之前的街头对话、铺内盘问或人物重新出场。")
         elif context_bundle.get("previous_tail_focus"):
             parts.append("首段结构硬约束：先写云缨承接上一章结尾后的动作或情绪，再写她朝城北货栈前进，之后才能切到货栈环境或新线索。不要一上来直接做全景场景介绍。")
-        # Inject style fingerprint instructions
-        style_profile = context_bundle.get("style_profile")
-        if style_profile:
-            style_instructions = format_style_for_writer_injection(style_profile)
-            if style_instructions:
-                parts.append(f"风格约束（必须遵循）：{style_instructions}")
-            dialogue_fp = style_profile.get("dialogue_fingerprints")
-            if dialogue_fp:
-                dialogue_text = format_dialogue_fingerprints_for_prompt(dialogue_fp)
-                if dialogue_text:
-                    parts.append(dialogue_text)
         # Inject genre hard rules if a genre profile is available
         project = context_bundle.get("project")
         if project:
@@ -805,6 +794,17 @@ class ContinuationPipelineService:
                     parts.append("避免高频词：" + "、".join(profile.fatigue_words.high_frequency[:10]))
                 if profile.hard_rules.numerical_system.get("power_ceiling_rules"):
                     parts.append("战力规则：" + "；".join(profile.hard_rules.numerical_system["power_ceiling_rules"]))
+        # Inject style fingerprint instructions
+        style_profile = context_bundle.get("style_profile")
+        if style_profile:
+            style_instructions = format_style_for_writer_injection(style_profile)
+            if style_instructions:
+                parts.append(f"风格约束（必须遵循）：{style_instructions}")
+            dialogue_fp = style_profile.get("dialogue_fingerprints")
+            if dialogue_fp:
+                dialogue_text = format_dialogue_fingerprints_for_prompt(dialogue_fp)
+                if dialogue_text:
+                    parts.append(dialogue_text)
 
         parts.append(f"用户任务：{user_instruction}")
         if chapter_title:
