@@ -252,6 +252,38 @@ class TestRetrieveGraphEvidence:
             f"Expected all 4 queries to overlap, but max_active={slow_execute.max_active}"
         )
 
+    # -- failure behavior tests -------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_partial_failure_propagates_from_gather(self, service):
+        """When one of the 4 concurrent queries raises, asyncio.gather propagates it (fail-fast).
+
+        This documents the design choice: a single failing query aborts the
+        entire _retrieve_graph_evidence call rather than silently returning
+        partial results.
+        """
+        call_count = 0
+
+        def side_effect(stmt):
+            nonlocal call_count
+            call_count += 1
+            # Let the 3rd query (relation) fail
+            if call_count == 3:
+                raise RuntimeError("database connection lost")
+            return _FakeScalarResult([])
+
+        db = AsyncMock()
+        db.execute = AsyncMock(side_effect=side_effect)
+
+        with pytest.raises(RuntimeError, match="database connection lost"):
+            await service._retrieve_graph_evidence(
+                db,
+                project_id="proj-1",
+                chapter=_make_chapter(),
+                query_terms=["Alice", "bridge"],
+                limit=10,
+            )
+
     # -- correctness tests (scoring and sorting) -------------------------------
 
     @pytest.mark.asyncio
@@ -310,8 +342,14 @@ class TestRetrieveGraphEvidence:
     @pytest.mark.asyncio
     async def test_chapter_filter_applied(self, service):
         """Verify chapter_order filter is applied to all 4 queries when chapter is not None."""
+        captured_stmts = []
+
+        def capture_execute(stmt):
+            captured_stmts.append(stmt)
+            return _FakeScalarResult([])
+
         db = AsyncMock()
-        db.execute = AsyncMock(return_value=_FakeScalarResult([]))
+        db.execute = AsyncMock(side_effect=capture_execute)
 
         chapter = _make_chapter(order_index=5)
         await service._retrieve_graph_evidence(
@@ -323,20 +361,33 @@ class TestRetrieveGraphEvidence:
         )
 
         # All 4 queries should have been executed
-        assert db.execute.await_count == 4
+        assert len(captured_stmts) == 4
+
+        # Each statement must contain a <= filter on a chapter_order column
+        # (either chapter_order or last_seen_chapter_order), proving the
+        # chapter filter was actually applied to the SQL, not just that 4
+        # queries ran.
+        for stmt in captured_stmts:
+            stmt_str = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "<=" in stmt_str, (
+                f"Expected a chapter_order <= filter in statement, got: {stmt_str}"
+            )
 
     @pytest.mark.asyncio
     async def test_no_chapter_skips_order_filter(self, service):
         """When chapter is None, no chapter_order filter is added."""
         entity = _make_entity(canonical_name="Alice")
+        captured_stmts = []
+
+        def capture_execute(stmt):
+            captured_stmts.append(stmt)
+            # Return entity data only for the first query (entity query)
+            if len(captured_stmts) == 1:
+                return _FakeScalarResult([entity])
+            return _FakeScalarResult([])
 
         db = AsyncMock()
-        db.execute = AsyncMock(side_effect=[
-            _FakeScalarResult([entity]),
-            _FakeScalarResult([]),
-            _FakeScalarResult([]),
-            _FakeScalarResult([]),
-        ])
+        db.execute = AsyncMock(side_effect=capture_execute)
 
         result = await service._retrieve_graph_evidence(
             db,
@@ -347,7 +398,15 @@ class TestRetrieveGraphEvidence:
         )
 
         assert len(result) >= 1
-        assert db.execute.await_count == 4
+        assert len(captured_stmts) == 4
+
+        # Without a chapter, the only WHERE clause should be project_id = ...;
+        # there must be no <= filter (which would indicate a chapter_order bound).
+        for stmt in captured_stmts:
+            stmt_str = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "<=" not in stmt_str, (
+                f"Expected no chapter_order filter when chapter is None, got: {stmt_str}"
+            )
 
     @pytest.mark.asyncio
     async def test_evidence_fields_present(self, service):

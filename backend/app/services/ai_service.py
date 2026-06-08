@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-import hashlib
 import logging
 import re
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -18,7 +15,6 @@ from app.models.project import Chapter, ChapterMemory, Project, ProjectCharacter
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.llm_resilience import (
     PartialResponseError,
-    StreamMonitor,
     stream_with_salvage,
     with_transient_retry,
 )
@@ -31,31 +27,6 @@ logger = logging.getLogger(__name__)
 
 
 class AIService:
-    def __init__(self):
-        self._openai_clients: dict[str, AsyncOpenAI] = {}
-        self._anthropic_clients: dict[str, AsyncAnthropic] = {}
-
-    @staticmethod
-    def _cache_key(api_key: str | None, base_url: str | None) -> str:
-        raw = f"{api_key or ''}:{base_url or ''}"
-        return hashlib.sha256(raw.encode()).hexdigest()[:16]
-
-    def get_openai_client(self, api_key: str | None, base_url: str | None) -> AsyncOpenAI:
-        key = self._cache_key(api_key, base_url)
-        client = self._openai_clients.get(key)
-        if client is None:
-            client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-            self._openai_clients[key] = client
-        return client
-
-    def get_anthropic_client(self, api_key: str | None, base_url: str | None) -> AsyncAnthropic:
-        key = self._cache_key(api_key, base_url)
-        client = self._anthropic_clients.get(key)
-        if client is None:
-            client = AsyncAnthropic(api_key=api_key, base_url=base_url)
-            self._anthropic_clients[key] = client
-        return client
-
     def _detect_generation_intent(self, instruction: str, text: str) -> str:
         signal = f"{instruction}\n{text}".lower()
 
@@ -609,168 +580,73 @@ class AIService:
         capped_tokens = min(max_tokens, max_output)
         return clamped_temp, capped_tokens, was_clamped
 
-    def _extract_openai_delta_text(self, chunk: object) -> list[str]:
-        choices = getattr(chunk, "choices", None) or []
-        if not choices:
-            return []
+    # -- Provider helpers --------------------------------------------------
 
-        texts: list[str] = []
-        for choice in choices:
-            delta = getattr(choice, "delta", None)
-            if delta is None:
-                continue
+    @staticmethod
+    def _build_messages(instruction: str, text: str) -> list[dict]:
+        """Build a standard [system, user] message list."""
+        return [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": text},
+        ]
 
-            content = getattr(delta, "content", None)
-            if isinstance(content, str):
-                if content:
-                    texts.append(content)
-                continue
+    @staticmethod
+    def _resolve_provider_id(service: str | None, provider: str | None) -> str:
+        """Map service/provider identifiers to a registered provider_id.
 
-            if isinstance(content, list):
-                for item in content:
-                    if isinstance(item, str):
-                        if item:
-                            texts.append(item)
-                        continue
+        ``service`` is the concrete provider id from ``resolve_runtime_config``
+        (e.g. "deepseek", "moonshot", "anthropic").  Falls back to ``provider``
+        and normalises "openai_compatible" → "openai".
+        """
+        pid = service or provider or "openai"
+        if pid in ("openai_compatible", "custom"):
+            pid = "openai"
+        return pid
 
-                    text_value = getattr(item, "text", None)
-                    if isinstance(text_value, str) and text_value:
-                        texts.append(text_value)
-        return texts
-
-    async def _generate_openai_stream_chunks(
+    async def _stream_with_fallback(
         self,
         *,
+        provider_id: str,
         api_key: str | None,
         base_url: str | None,
-        text: str,
-        instruction: str,
         model: str,
+        messages: list[dict],
         temperature: float,
         max_tokens: int,
     ) -> AsyncIterator[str]:
-        client = self.get_openai_client(api_key, base_url)
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": text},
-            ],
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True,
-        )
+        """Stream from a provider, falling back to non-stream on failure or empty response."""
+        from app.services.llm_providers import get_provider
 
-        async for chunk in stream:
-            texts = self._extract_openai_delta_text(chunk)
-            if texts:
-                for item in texts:
-                    yield item
-                continue
-
-            choices = getattr(chunk, "choices", None) or []
-            logger.debug(
-                "Skipped OpenAI-compatible stream chunk without text: chunk_type=%s choices=%s",
-                type(chunk).__name__,
-                len(choices),
-            )
-
-    async def _generate_openai_non_stream_text(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> str:
-        client = self.get_openai_client(api_key, base_url)
-        response = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": text},
-            ],
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False,
-        )
-
-        choices = getattr(response, "choices", None) or []
-        if not choices:
-            raise RuntimeError("OpenAI Compatible 响应中未返回 choices")
-
-        message = getattr(choices[0], "message", None)
-        if message is None:
-            raise RuntimeError("OpenAI Compatible 响应中未返回 message")
-
-        content = getattr(message, "content", None)
-        if isinstance(content, str):
-            return content
-
-        if isinstance(content, list):
-            texts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    if item:
-                        texts.append(item)
-                    continue
-
-                text_value = getattr(item, "text", None)
-                if isinstance(text_value, str) and text_value:
-                    texts.append(text_value)
-            if texts:
-                return "".join(texts)
-
-        raise RuntimeError("OpenAI Compatible 响应内容为空或格式不受支持")
-
-    async def generate_stream_openai(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ):
+        p = get_provider(provider_id)
         streamed_any = False
         try:
-            async for chunk_text in self._generate_openai_stream_chunks(
+            async for chunk in p.generate_stream(
                 api_key=api_key,
                 base_url=base_url,
-                text=text,
-                instruction=instruction,
                 model=model,
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             ):
                 streamed_any = True
-                yield chunk_text
+                yield chunk
         except PartialResponseError:
-            # Partial response already salvaged by stream_with_salvage wrapper
             raise
         except Exception as exc:
             logger.warning(
-                "OpenAI-compatible stream failed, fallback to non-stream mode: model=%s base_url=%s error=%s",
-                model,
-                base_url,
-                exc,
+                "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
+                provider_id, model, exc,
             )
             fallback_text = await with_transient_retry(
-                lambda: self._generate_openai_non_stream_text(
+                lambda: p.generate_text(
                     api_key=api_key,
                     base_url=base_url,
-                    text=text,
-                    instruction=instruction,
                     model=model,
+                    messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 ),
-                label="openai-fallback",
+                label=f"{provider_id}-fallback",
             )
             if fallback_text:
                 yield fallback_text
@@ -780,78 +656,22 @@ class AIService:
             return
 
         logger.warning(
-            "OpenAI-compatible stream returned no text chunks, fallback to non-stream mode: model=%s base_url=%s",
-            model,
-            base_url,
+            "Stream returned no chunks, fallback to non-stream: provider=%s model=%s",
+            provider_id, model,
         )
         fallback_text = await with_transient_retry(
-            lambda: self._generate_openai_non_stream_text(
+            lambda: p.generate_text(
                 api_key=api_key,
                 base_url=base_url,
-                text=text,
-                instruction=instruction,
                 model=model,
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             ),
-            label="openai-empty-fallback",
+            label=f"{provider_id}-empty-fallback",
         )
         if fallback_text:
             yield fallback_text
-
-    async def generate_stream_anthropic(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ):
-        client = self.get_anthropic_client(api_key, base_url)
-        async with client.messages.stream(
-            model=model,
-            system=instruction,
-            messages=[{"role": "user", "content": text}],
-            temperature=temperature,
-            max_tokens=max_tokens,
-        ) as stream:
-            async for text_chunk in stream.text_stream:
-                yield text_chunk
-
-    async def generate_text_anthropic(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> str:
-        client = self.get_anthropic_client(api_key, base_url)
-        response = await client.messages.create(
-            model=model,
-            system=instruction,
-            messages=[{"role": "user", "content": text}],
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-
-        content = getattr(response, "content", None) or []
-        texts: list[str] = []
-        for item in content:
-            text_value = getattr(item, "text", None)
-            if isinstance(text_value, str) and text_value:
-                texts.append(text_value)
-
-        if texts:
-            return "".join(texts)
-
-        raise RuntimeError("Anthropic response content is empty")
 
     async def generate_stream(
         self,
@@ -886,25 +706,14 @@ class AIService:
             service, resolved_model_id, temperature, max_tokens,
         )
 
-        if provider == "anthropic":
-            async for chunk in self.generate_stream_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                yield chunk
-            return
-
-        async for chunk in self.generate_stream_openai(
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+        async for chunk in self._stream_with_fallback(
+            provider_id=provider_id,
             api_key=api_key,
             base_url=base_url,
-            text=text,
-            instruction=instruction,
             model=resolved_model_id,
+            messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
         ):
@@ -943,23 +752,15 @@ class AIService:
             service, resolved_model_id, temperature, max_tokens,
         )
 
-        if provider == "anthropic":
-            return await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=resolved_instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-
-        return await self._generate_openai_non_stream_text(
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(service, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(resolved_instruction, text)
+        return await p.generate_text(
             api_key=api_key,
             base_url=base_url,
-            text=text,
-            instruction=resolved_instruction,
             model=resolved_model_id,
+            messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
         )
@@ -990,33 +791,67 @@ class AIService:
         if temp_clamped:
             logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+
         async def _raw_stream():
-            if provider == "anthropic":
-                async for chunk in self.generate_stream_anthropic(
+            from app.services.llm_providers import get_provider
+            p = get_provider(provider_id)
+            streamed_any = False
+            try:
+                async for chunk in p.generate_stream(
                     api_key=api_key,
                     base_url=base_url,
-                    text=text,
-                    instruction=instruction,
                     model=resolved_model_id,
+                    messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 ):
+                    streamed_any = True
                     yield chunk
+            except PartialResponseError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
+                    provider_id, resolved_model_id, exc,
+                )
+                fallback_text = await with_transient_retry(
+                    lambda: p.generate_text(
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=resolved_model_id,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ),
+                    label=f"{provider_id}-fallback",
+                )
+                if fallback_text:
+                    yield fallback_text
                 return
 
-            async for chunk in self.generate_stream_openai(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                yield chunk
+            if not streamed_any:
+                logger.warning(
+                    "Stream returned no chunks, fallback to non-stream: provider=%s model=%s",
+                    provider_id, resolved_model_id,
+                )
+                fallback_text = await with_transient_retry(
+                    lambda: p.generate_text(
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=resolved_model_id,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ),
+                    label=f"{provider_id}-empty-fallback",
+                )
+                if fallback_text:
+                    yield fallback_text
 
         # Wrap with stream monitor and partial response salvage
-        async for chunk in stream_with_salvage(_raw_stream(), label=f"stream-{provider}"):
+        async for chunk in stream_with_salvage(_raw_stream(), label=f"stream-{provider_id}"):
             yield chunk
 
     async def generate_plain_text(
@@ -1045,24 +880,18 @@ class AIService:
         if temp_clamped:
             logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+
         async def _call():
             try:
-                if provider == "anthropic":
-                    return await self.generate_text_anthropic(
-                        api_key=api_key,
-                        base_url=base_url,
-                        text=text,
-                        instruction=instruction,
-                        model=resolved_model_id,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    )
-                return await self._generate_openai_non_stream_text(
+                from app.services.llm_providers import get_provider
+                p = get_provider(provider_id)
+                return await p.generate_text(
                     api_key=api_key,
                     base_url=base_url,
-                    text=text,
-                    instruction=instruction,
                     model=resolved_model_id,
+                    messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
@@ -1071,7 +900,7 @@ class AIService:
                     exc, provider=service, model=resolved_model_id, base_url=str(base_url),
                 )) from exc
 
-        return await with_transient_retry(_call, label=f"plain-{provider}")
+        return await with_transient_retry(_call, label=f"plain-{provider_id}")
 
     async def generate_runtime_probe_text(
         self,
@@ -1094,26 +923,18 @@ class AIService:
         if not api_key:
             raise RuntimeError("当前运行时未配置可用的 API Key")
 
-        if provider == "anthropic":
-            content = await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        else:
-            content = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(None, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(instruction, text)
+        content = await p.generate_text(
+            api_key=api_key,
+            base_url=base_url,
+            model=resolved_model_id,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
 
         return {
             "provider": provider,
@@ -1217,27 +1038,20 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
 
-        if provider == "anthropic":
-            answer = await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=question,
-                instruction=system_prompt,
-                model=resolved_model_id,
-                temperature=0.3,
-                max_tokens=1200,
-            )
-        else:
-            answer = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=question,
-                instruction=system_prompt,
-                model=resolved_model_id,
-                temperature=0.3,
-                max_tokens=1200,
-            )
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(service, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(system_prompt, question)
+        answer = await p.generate_text(
+            api_key=api_key,
+            base_url=base_url,
+            model=resolved_model_id,
+            messages=messages,
+            temperature=0.3,
+            max_tokens=1200,
+        )
 
         # --- build source refs from retrieval ---
         sources: list[dict[str, Any]] = []
