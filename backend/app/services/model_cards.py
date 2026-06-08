@@ -130,10 +130,6 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         id="spark", label="讯飞星火", base_url="https://spark-api-open.xf-yun.com/v1",
         temperature_range=(0.0, 1.0), default_temperature=0.7, writing_temperature=0.8,
     ),
-    "tongyi": ProviderPreset(
-        id="tongyi", label="阿里通义", base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,
-    ),
     "azure": ProviderPreset(
         id="azure", label="Azure OpenAI", base_url="https://YOUR_RESOURCE.openai.azure.com",
         temperature_range=(0.0, 2.0), default_temperature=0.7, writing_temperature=0.8,

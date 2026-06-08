@@ -82,7 +82,6 @@ _OPENAI_COMPAT_IDS = (
     "fireworks",
     "baidu",
     "spark",
-    "tongyi",
     "azure",
     "ppio",
     "cohere",
