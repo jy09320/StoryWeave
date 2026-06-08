@@ -191,6 +191,17 @@ def get_active_dimensions(genres: list[str]) -> dict[str, float]:
     return weights
 
 
+def get_genre_profile(genres: list[str]) -> "GenreProfile | None":
+    """Load the first matching genre profile from the genre_profiles module."""
+    from app.services.genre_profiles.base import load_profile
+
+    for genre in genres:
+        profile = load_profile(genre)
+        if profile:
+            return profile
+    return None
+
+
 def apply_genre_weights_to_score(
     features: dict[str, int],
     genres: list[str],

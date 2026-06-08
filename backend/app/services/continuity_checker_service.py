@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.ai_service import ai_service
 from app.services import ai_tell_detector
+from app.services.genre_audit_config import detect_genres, get_genre_profile
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +319,20 @@ class ContinuityCheckerService:
         report["severity"] = self._compute_severity(report)
         if report["severity"] != "low":
             report["summary"] = "发现一些需要人工确认的连续性风险。"
+
+        # Inject genre-specific audit dimension weights
+        project = context_bundle.get("project")
+        if project:
+            genres = detect_genres(
+                project.genres if hasattr(project, "genres") else None,
+                project.tropes if hasattr(project, "tropes") else None,
+            )
+            profile = get_genre_profile(genres)
+            if profile and profile.audit_dimensions:
+                report["genre_audit_weights"] = {
+                    dim: cfg["weight"] for dim, cfg in profile.audit_dimensions.items()
+                }
+
         return report
 
     def _build_checker_prompt(

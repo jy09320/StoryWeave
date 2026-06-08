@@ -350,3 +350,83 @@ class TestEarlyExit:
         mock_llm.assert_not_called()
         assert result["check_status"] == "completed"
         assert result["overall_score"] < 100  # Should have deductions
+
+
+class TestGenreAuditWeights:
+    """Test that genre-specific audit weights are injected into the report."""
+
+    def _make_project_stub(self, genres=None, tropes=None):
+        """Create a minimal project-like object with genres/tropes attributes."""
+        class ProjectStub:
+            def __init__(self):
+                self.genres = genres
+                self.tropes = tropes
+        return ProjectStub()
+
+    def test_xuanhuan_project_gets_audit_weights(self, checker):
+        """When project has xuanhuan genre, report should include genre_audit_weights."""
+        project = self._make_project_stub(genres=["玄幻"])
+        context_bundle = {
+            "project": project,
+            "plan": {},
+        }
+        plan = {}
+        draft = "他踏入了修仙界，灵气充沛，远处山巅有剑光闪烁。"
+
+        report = checker._build_rule_based_report(
+            plan=plan,
+            context_bundle=context_bundle,
+            draft_content=draft,
+        )
+
+        assert "genre_audit_weights" in report
+        weights = report["genre_audit_weights"]
+        assert weights["power_consistency"] == 1.5
+        assert weights["world_rule_compliance"] == 1.4
+        assert weights["character"] == 1.2
+
+    def test_no_project_no_genre_weights(self, checker):
+        """When no project in context_bundle, no genre_audit_weights should be added."""
+        context_bundle = {}
+        plan = {}
+        draft = "她走进了房间。"
+
+        report = checker._build_rule_based_report(
+            plan=plan,
+            context_bundle=context_bundle,
+            draft_content=draft,
+        )
+
+        assert "genre_audit_weights" not in report
+
+    def test_unknown_genre_no_audit_weights(self, checker):
+        """When project has an unknown genre with no profile, no genre_audit_weights."""
+        project = self._make_project_stub(genres=["xyz_unknown_genre"])
+        context_bundle = {"project": project}
+        plan = {}
+        draft = "测试正文。"
+
+        report = checker._build_rule_based_report(
+            plan=plan,
+            context_bundle=context_bundle,
+            draft_content=draft,
+        )
+
+        assert "genre_audit_weights" not in report
+
+    def test_project_without_genres_attr(self, checker):
+        """When project has no genres attribute, no error and no genre_audit_weights."""
+        class BareProject:
+            pass
+
+        context_bundle = {"project": BareProject()}
+        plan = {}
+        draft = "测试正文。"
+
+        report = checker._build_rule_based_report(
+            plan=plan,
+            context_bundle=context_bundle,
+            draft_content=draft,
+        )
+
+        assert "genre_audit_weights" not in report

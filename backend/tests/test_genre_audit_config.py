@@ -9,6 +9,7 @@ from app.services.genre_audit_config import (
     detect_genres,
     get_active_dimensions,
     get_dimension_weights,
+    get_genre_profile,
 )
 
 
@@ -93,6 +94,46 @@ class TestDimensionWeights:
         from app.services.genre_audit_config import DIMENSION_CATEGORIES
         for dim in DIMENSION_CATEGORIES:
             assert dim in dims
+
+
+class TestGetGenreProfile:
+    """Test suite for get_genre_profile()."""
+
+    def test_returns_profile_for_known_genre(self):
+        profile = get_genre_profile(["xuanhuan"])
+        assert profile is not None
+        assert profile.id == "xuanhuan"
+        assert profile.name == "玄幻"
+
+    def test_returns_none_for_unknown_genre(self):
+        profile = get_genre_profile(["nonexistent_xyz"])
+        assert profile is None
+
+    def test_returns_first_matching_profile(self):
+        profile = get_genre_profile(["xuanhuan", "nonexistent_xyz"])
+        assert profile is not None
+        assert profile.id == "xuanhuan"
+
+    def test_returns_none_for_empty_list(self):
+        profile = get_genre_profile([])
+        assert profile is None
+
+    def test_profile_has_hard_rules(self):
+        profile = get_genre_profile(["xuanhuan"])
+        assert profile is not None
+        assert len(profile.hard_rules.banned_expressions) > 0
+        assert len(profile.fatigue_words.high_frequency) > 0
+
+    def test_profile_has_audit_dimensions(self):
+        profile = get_genre_profile(["xuanhuan"])
+        assert profile is not None
+        assert "power_consistency" in profile.audit_dimensions
+        assert profile.audit_dimensions["power_consistency"]["weight"] == 1.5
+
+    def test_other_genre_returns_none(self):
+        """'other' genre has no profile JSON."""
+        profile = get_genre_profile(["other"])
+        assert profile is None
 
 
 class TestApplyGenreWeights:

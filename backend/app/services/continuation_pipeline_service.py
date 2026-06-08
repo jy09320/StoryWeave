@@ -18,7 +18,7 @@ from app.services.continuation_planner_service import continuation_planner_servi
 from app.services.continuity_checker_service import continuity_checker_service
 from app.services.draft_observer_service import observe_and_update
 from app.services.draft_reviser_service import draft_reviser_service
-from app.services.genre_audit_config import detect_genres
+from app.services.genre_audit_config import detect_genres, get_genre_profile
 from app.services.llm_resilience import PartialResponseError
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.step_model_router import StepModelRouter
@@ -613,6 +613,7 @@ class ContinuationPipelineService:
         if current_chapter_tail:
             retrieved_chunks = retrieved_chunks[:2]
         bundle = {
+            "project": project,
             "project_summary": self._build_project_summary(project),
             "story_memory_summary": self._safe_text(story_memory.global_plot_summary) if story_memory else None,
             "current_chapter_summary": current_chapter_summary,
@@ -780,6 +781,22 @@ class ContinuationPipelineService:
                 dialogue_text = format_dialogue_fingerprints_for_prompt(dialogue_fp)
                 if dialogue_text:
                     parts.append(dialogue_text)
+        # Inject genre hard rules if a genre profile is available
+        project = context_bundle.get("project")
+        if project:
+            genres = detect_genres(
+                project.genres if hasattr(project, "genres") else None,
+                project.tropes if hasattr(project, "tropes") else None,
+            )
+            profile = get_genre_profile(genres)
+            if profile:
+                if profile.hard_rules.banned_expressions:
+                    parts.append("禁用表达：" + "、".join(profile.hard_rules.banned_expressions))
+                if profile.fatigue_words.high_frequency:
+                    parts.append("避免高频词：" + "、".join(profile.fatigue_words.high_frequency[:10]))
+                if profile.hard_rules.numerical_system.get("power_ceiling_rules"):
+                    parts.append("战力规则：" + "；".join(profile.hard_rules.numerical_system["power_ceiling_rules"]))
+
         parts.append(f"用户任务：{user_instruction}")
         if chapter_title:
             parts.append(f"当前章节标题：{chapter_title}")
