@@ -18,6 +18,7 @@ from app.services.continuity_checker_service import continuity_checker_service
 from app.services.draft_observer_service import observe_and_update
 from app.services.draft_reviser_service import draft_reviser_service
 from app.services.genre_audit_config import detect_genres
+from app.services.llm_resilience import PartialResponseError
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.style_analyzer_service import (
     analyze_chapters,
@@ -614,22 +615,28 @@ class ContinuationPipelineService:
         effective_max_tokens = int(request.get("max_tokens") or 2000)
         if chapter_completion_requested and effective_max_tokens < 4000:
             effective_max_tokens = 4000
-        async for chunk in ai_service.generate_plain_text_stream(
-            db,
-            text=writer_prompt,
-            instruction=_WRITER_SYSTEM_PROMPT,
-            model_provider=request.get("model_provider"),
-            model_id=request.get("model_id"),
-            temperature=float(request.get("temperature") or 0.8),
-            max_tokens=effective_max_tokens,
-            owner_id=request.get("owner_id"),
-        ):
-            chunks.append(chunk)
-            if progress_callback is not None:
-                payload = {"type": "content_chunk", "chunk": chunk}
-                result = progress_callback(payload)
-                if inspect.isawaitable(result):
-                    await result
+        try:
+            async for chunk in ai_service.generate_plain_text_stream(
+                db,
+                text=writer_prompt,
+                instruction=_WRITER_SYSTEM_PROMPT,
+                model_provider=request.get("model_provider"),
+                model_id=request.get("model_id"),
+                temperature=float(request.get("temperature") or 0.8),
+                max_tokens=effective_max_tokens,
+                owner_id=request.get("owner_id"),
+            ):
+                chunks.append(chunk)
+                if progress_callback is not None:
+                    payload = {"type": "content_chunk", "chunk": chunk}
+                    result = progress_callback(payload)
+                    if inspect.isawaitable(result):
+                        await result
+        except PartialResponseError as exc:
+            # Stream interrupted but partial content is salvageable
+            logger.warning("Writer stream interrupted, salvaging %d chars of partial content", len(exc.partial_content))
+            chunks = [exc.partial_content]
+            fallbacks.append("writer:partial_response_salvaged")
 
         content = normalize_draft("".join(chunks))
         return {
@@ -775,25 +782,17 @@ class ContinuationPipelineService:
         return "\n\n".join(part for part in parts if part)
 
     def _build_style_profile(self, project: Project, chapter: Any, previous_chapter: Any) -> dict[str, Any] | None:
-        """Build a style profile from existing chapter texts."""
+        """Build a style profile from existing chapter texts.
+
+        Only uses chapters already loaded in context (current + previous)
+        to avoid triggering lazy loads on project.chapters.
+        """
         texts: list[str] = []
-        # Collect plain text from current and previous chapters
         for ch in (chapter, previous_chapter):
             if ch is not None:
                 text = self._safe_text(getattr(ch, "plain_text", None))
                 if text and len(text) > 200:
                     texts.append(text)
-        # Also collect from other chapters in the project (up to 3 more)
-        for ch in (project.chapters or []):
-            if len(texts) >= 4:
-                break
-            ch_id = getattr(ch, "id", None)
-            existing_ids = {getattr(c, "id", None) for c in (chapter, previous_chapter) if c is not None}
-            if ch_id in existing_ids:
-                continue
-            text = self._safe_text(getattr(ch, "plain_text", None))
-            if text and len(text) > 200:
-                texts.append(text)
         if not texts:
             return None
         try:

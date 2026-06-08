@@ -14,6 +14,12 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.models.project import Chapter, ChapterMemory, Project, ProjectCharacter, ProjectStoryMemory
 from app.services.context_retrieval_service import context_retrieval_service
+from app.services.llm_resilience import (
+    PartialResponseError,
+    StreamMonitor,
+    stream_with_salvage,
+    with_transient_retry,
+)
 from app.services.runtime_ai_config import runtime_ai_config_service
 
 logger = logging.getLogger(__name__)
@@ -739,6 +745,9 @@ class AIService:
             ):
                 streamed_any = True
                 yield chunk_text
+        except PartialResponseError:
+            # Partial response already salvaged by stream_with_salvage wrapper
+            raise
         except Exception as exc:
             logger.warning(
                 "OpenAI-compatible stream failed, fallback to non-stream mode: model=%s base_url=%s error=%s",
@@ -746,14 +755,17 @@ class AIService:
                 base_url,
                 exc,
             )
-            fallback_text = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
+            fallback_text = await with_transient_retry(
+                lambda: self._generate_openai_non_stream_text(
+                    api_key=api_key,
+                    base_url=base_url,
+                    text=text,
+                    instruction=instruction,
+                    model=model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ),
+                label="openai-fallback",
             )
             if fallback_text:
                 yield fallback_text
@@ -767,14 +779,17 @@ class AIService:
             model,
             base_url,
         )
-        fallback_text = await self._generate_openai_non_stream_text(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        fallback_text = await with_transient_retry(
+            lambda: self._generate_openai_non_stream_text(
+                api_key=api_key,
+                base_url=base_url,
+                text=text,
+                instruction=instruction,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+            label="openai-empty-fallback",
         )
         if fallback_text:
             yield fallback_text
@@ -952,8 +967,21 @@ class AIService:
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
 
-        if provider == "anthropic":
-            async for chunk in self.generate_stream_anthropic(
+        async def _raw_stream():
+            if provider == "anthropic":
+                async for chunk in self.generate_stream_anthropic(
+                    api_key=api_key,
+                    base_url=base_url,
+                    text=text,
+                    instruction=instruction,
+                    model=resolved_model_id,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ):
+                    yield chunk
+                return
+
+            async for chunk in self.generate_stream_openai(
                 api_key=api_key,
                 base_url=base_url,
                 text=text,
@@ -963,17 +991,9 @@ class AIService:
                 max_tokens=max_tokens,
             ):
                 yield chunk
-            return
 
-        async for chunk in self.generate_stream_openai(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=resolved_model_id,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        ):
+        # Wrap with stream monitor and partial response salvage
+        async for chunk in stream_with_salvage(_raw_stream(), label=f"stream-{provider}"):
             yield chunk
 
     async def generate_plain_text(
@@ -994,8 +1014,18 @@ class AIService:
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
 
-        if provider == "anthropic":
-            return await self.generate_text_anthropic(
+        async def _call():
+            if provider == "anthropic":
+                return await self.generate_text_anthropic(
+                    api_key=api_key,
+                    base_url=base_url,
+                    text=text,
+                    instruction=instruction,
+                    model=resolved_model_id,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            return await self._generate_openai_non_stream_text(
                 api_key=api_key,
                 base_url=base_url,
                 text=text,
@@ -1005,15 +1035,7 @@ class AIService:
                 max_tokens=max_tokens,
             )
 
-        return await self._generate_openai_non_stream_text(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=resolved_model_id,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+        return await with_transient_retry(_call, label=f"plain-{provider}")
 
     async def generate_runtime_probe_text(
         self,
