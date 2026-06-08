@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -20,6 +21,7 @@ from app.services.draft_reviser_service import draft_reviser_service
 from app.services.genre_audit_config import detect_genres
 from app.services.llm_resilience import PartialResponseError
 from app.services.post_write_normalizer import normalize as normalize_draft
+from app.services.step_model_router import StepModelRouter
 from app.services.style_analyzer_service import (
     analyze_chapters,
     format_dialogue_fingerprints_for_prompt,
@@ -57,7 +59,17 @@ class ContinuationPipelineService:
         debug: bool = False,
         progress_callback: ProgressCallback | None = None,
         revision_mode: str | None = None,
+        routing_profile: str | None = None,
+        step_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        router = StepModelRouter(
+            default_provider=model_provider,
+            default_model_id=model_id,
+            default_temperature=temperature,
+            default_max_tokens=max_tokens,
+            step_overrides=step_overrides,
+            profile=routing_profile,
+        )
         request = {
             "project_id": project_id,
             "chapter_id": chapter_id,
@@ -68,6 +80,7 @@ class ContinuationPipelineService:
             "temperature": temperature,
             "max_tokens": max_tokens,
             "owner_id": owner_id,
+            "router": router,
         }
         fallbacks: list[str] = []
         trace: list[dict[str, Any]] = []
@@ -116,7 +129,14 @@ class ContinuationPipelineService:
             )
         )
 
-        plan, graph_evidence = await asyncio.gather(planner_task, retriever_a_task)
+        plan, graph_evidence_or_exc = await asyncio.gather(
+            planner_task, retriever_a_task, return_exceptions=True
+        )
+        if isinstance(graph_evidence_or_exc, Exception):
+            logger.warning("Graph evidence retrieval failed: %s", graph_evidence_or_exc)
+            graph_evidence: list[dict[str, Any]] = []
+        else:
+            graph_evidence = graph_evidence_or_exc
         concurrent_finished_at = self._trace_timestamp()
         concurrent_duration_ms = self._elapsed_ms(concurrent_started)
 
@@ -439,6 +459,8 @@ class ContinuationPipelineService:
                 "reviser_used": revision_applied,
                 "debug": debug,
                 "trace_available": True,
+                "routing_profile": routing_profile,
+                "step_overrides": step_overrides or {},
             },
         }
 
@@ -526,9 +548,8 @@ class ContinuationPipelineService:
                 recent_memories=recent_memories,
                 story_memory=story_memory,
                 limit=retrieval_limit,
+                skip_graph_evidence=True,
             )
-            # Remove graph_evidence since it's handled by Retriever-A
-            retrieval.pop("graph_evidence", None)
         except Exception as exc:
             logger.warning("Continuation retrieval failed, using empty chunk result: %s", exc)
             fallbacks.append("retriever:empty_chunks")
@@ -644,7 +665,22 @@ class ContinuationPipelineService:
 
         chunks: list[str] = []
         chapter_completion_requested = bool((plan.get("metadata") or {}).get("chapter_completion_requested"))
-        effective_max_tokens = int(request.get("max_tokens") or 2000)
+
+        # Resolve writer model config from router if available
+        router = request.get("router")
+        if router:
+            writer_config = router.resolve("writer")
+            writer_provider = writer_config.provider or request.get("model_provider")
+            writer_model = writer_config.model_id or request.get("model_id")
+            writer_temp = writer_config.temperature if writer_config.temperature is not None else float(request.get("temperature") or 0.8)
+            writer_max_tok = writer_config.max_tokens or int(request.get("max_tokens") or 2000)
+        else:
+            writer_provider = request.get("model_provider")
+            writer_model = request.get("model_id")
+            writer_temp = float(request.get("temperature") or 0.8)
+            writer_max_tok = int(request.get("max_tokens") or 2000)
+
+        effective_max_tokens = writer_max_tok
         if chapter_completion_requested and effective_max_tokens < 4000:
             effective_max_tokens = 4000
         try:
@@ -652,9 +688,9 @@ class ContinuationPipelineService:
                 db,
                 text=writer_prompt,
                 instruction=_WRITER_SYSTEM_PROMPT,
-                model_provider=request.get("model_provider"),
-                model_id=request.get("model_id"),
-                temperature=float(request.get("temperature") or 0.8),
+                model_provider=writer_provider,
+                model_id=writer_model,
+                temperature=writer_temp,
                 max_tokens=effective_max_tokens,
                 owner_id=request.get("owner_id"),
             ):
@@ -673,8 +709,8 @@ class ContinuationPipelineService:
         content = normalize_draft("".join(chunks))
         return {
             "content": content,
-            "model_provider": request.get("model_provider") or "",
-            "model_id": request.get("model_id") or "",
+            "model_provider": writer_provider or "",
+            "model_id": writer_model or "",
             "generation_notes": [
                 "anchor:current_chapter_tail"
                 if context_bundle.get("current_chapter_tail")

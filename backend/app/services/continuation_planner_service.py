@@ -55,14 +55,28 @@ class ContinuationPlannerService:
             return default_plan
 
         try:
+            # Resolve planner model config from router if available
+            router = request.get("router")
+            if router:
+                planner_config = router.resolve("planner")
+                provider = planner_config.provider or request.get("model_provider")
+                model = planner_config.model_id or request.get("model_id")
+                temp = planner_config.temperature if planner_config.temperature is not None else 0.2
+                max_tok = planner_config.max_tokens or 900
+            else:
+                provider = request.get("model_provider")
+                model = request.get("model_id")
+                temp = 0.2
+                max_tok = 900
+
             raw = await ai_service.generate_plain_text(
                 db,
                 text=prompt,
                 instruction=_PLANNER_SYSTEM_PROMPT,
-                model_provider=request.get("model_provider"),
-                model_id=request.get("model_id"),
-                temperature=0.2,
-                max_tokens=900,
+                model_provider=provider,
+                model_id=model,
+                temperature=temp,
+                max_tokens=max_tok,
                 owner_id=request.get("owner_id"),
             )
         except Exception as exc:

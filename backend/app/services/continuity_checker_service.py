@@ -73,14 +73,28 @@ class ContinuityCheckerService:
             draft_content=draft_content,
         )
         try:
+            # Resolve checker model config from router if available
+            router = request.get("router")
+            if router:
+                checker_config = router.resolve("checker")
+                provider = checker_config.provider or request.get("model_provider")
+                model = checker_config.model_id or request.get("model_id")
+                temp = checker_config.temperature if checker_config.temperature is not None else 0.1
+                max_tok = checker_config.max_tokens or 600
+            else:
+                provider = request.get("model_provider")
+                model = request.get("model_id")
+                temp = 0.1
+                max_tok = 600
+
             raw = await ai_service.generate_plain_text(
                 db,
                 text=prompt,
                 instruction=_CHECKER_SYSTEM_PROMPT,
-                model_provider=request.get("model_provider"),
-                model_id=request.get("model_id"),
-                temperature=0.1,
-                max_tokens=600,
+                model_provider=provider,
+                model_id=model,
+                temperature=temp,
+                max_tokens=max_tok,
                 owner_id=request.get("owner_id"),
             )
         except Exception as exc:

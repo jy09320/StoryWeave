@@ -293,21 +293,35 @@ class DraftReviserService:
         if effective_mode == "anti-detect":
             prompt = _build_anti_detect_prompt(draft_content, all_issues, context_bundle)
             system_prompt = _ANTI_DETECT_SYSTEM_PROMPT
-            temperature = 0.7  # Higher temp for more creative rewriting
+            default_temperature = 0.7  # Higher temp for more creative rewriting
         else:
             prompt = _build_revision_prompt(draft_content, all_issues, effective_mode, context_bundle)
             system_prompt = _REVISER_SYSTEM_PROMPT
-            temperature = 0.3  # Lower temp for precise edits
+            default_temperature = 0.3  # Lower temp for precise edits
+
+        # Resolve reviser model config from router if available
+        router = request.get("router")
+        if router:
+            reviser_config = router.resolve("reviser")
+            provider = reviser_config.provider or request.get("model_provider")
+            model = reviser_config.model_id or request.get("model_id")
+            temperature = reviser_config.temperature if reviser_config.temperature is not None else default_temperature
+            max_tok = reviser_config.max_tokens or max(len(draft_content) * 2, 4000)
+        else:
+            provider = request.get("model_provider")
+            model = request.get("model_id")
+            temperature = default_temperature
+            max_tok = max(len(draft_content) * 2, 4000)
 
         try:
             revised = await ai_service.generate_plain_text(
                 db,
                 text=prompt,
                 instruction=system_prompt,
-                model_provider=request.get("model_provider"),
-                model_id=request.get("model_id"),
+                model_provider=provider,
+                model_id=model,
                 temperature=temperature,
-                max_tokens=max(len(draft_content) * 2, 4000),
+                max_tokens=max_tok,
                 owner_id=request.get("owner_id"),
             )
         except Exception as exc:
