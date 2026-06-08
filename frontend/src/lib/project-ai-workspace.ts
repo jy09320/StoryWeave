@@ -239,7 +239,7 @@ export function useProjectAIWorkspaceStore(projectId: string | undefined) {
           detailTab,
         }))
       },
-      createSession(assetType?: ProjectAssetAIType) {
+      createSession() {
         updateStoreState(resolvedProjectId, (current) => {
           const index = current.sessions.length + 1
           const nextSession: ProjectAIWorkspaceSession = {

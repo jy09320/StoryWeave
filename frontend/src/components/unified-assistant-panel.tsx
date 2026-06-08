@@ -7,7 +7,7 @@ import { ToolResultCard } from '@/components/tool-result-card'
 import { sendUnifiedAssistantMessage, applyChapters } from '@/services/ai'
 import { applyCharacterPatch, applyWorldSettingPatch } from '@/services/project-asset-ai'
 import { toast } from 'sonner'
-import type { UnifiedAssistantResponse, ToolCallResult, ApplyAction } from '@/types/api'
+import type { ToolCallResult, ApplyAction } from '@/types/api'
 
 interface Message {
   id: string
