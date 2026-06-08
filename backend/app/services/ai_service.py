@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 import logging
 import re
@@ -380,24 +381,26 @@ class AIService:
             )
             chapter = chapter_result.scalar_one_or_none()
             if chapter:
-                previous_result = await db.execute(
-                    select(Chapter)
-                    .where(Chapter.project_id == project_id, Chapter.order_index < chapter.order_index)
-                    .order_by(Chapter.order_index.desc())
-                    .limit(1)
+                # Run previous_chapter and memories queries in parallel
+                previous_result, memory_result = await asyncio.gather(
+                    db.execute(
+                        select(Chapter)
+                        .where(Chapter.project_id == project_id, Chapter.order_index < chapter.order_index)
+                        .order_by(Chapter.order_index.desc())
+                        .limit(1)
+                    ),
+                    db.execute(
+                        select(ChapterMemory)
+                        .join(Chapter, Chapter.id == ChapterMemory.chapter_id)
+                        .where(
+                            ChapterMemory.project_id == project_id,
+                            Chapter.order_index < chapter.order_index,
+                        )
+                        .order_by(Chapter.order_index.desc())
+                        .limit(3)
+                    ),
                 )
                 previous_chapter = previous_result.scalar_one_or_none()
-
-                memory_result = await db.execute(
-                    select(ChapterMemory)
-                    .join(Chapter, Chapter.id == ChapterMemory.chapter_id)
-                    .where(
-                        ChapterMemory.project_id == project_id,
-                        Chapter.order_index < chapter.order_index,
-                    )
-                    .order_by(Chapter.order_index.desc())
-                    .limit(3)
-                )
                 recent_memories = memory_result.scalars().all()
                 story_memory = self._select_effective_story_memory(
                     project.story_memory,
