@@ -321,26 +321,42 @@ async def stream_continuation_pipeline(
     return EventSourceResponse(event_generator())
 
 
-@router.post("/continuation/debug", response_model=AIContinuationDebugResponse)
+@router.post("/continuation/debug")
 async def debug_continuation_pipeline(
     req: AIGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await continuation_pipeline_service.run(
-        db,
-        project_id=req.project_id,
-        chapter_id=req.chapter_id,
-        user_text=req.text,
-        user_instruction=req.instruction,
-        model_provider=req.model_provider,
-        model_id=req.model_id,
-        temperature=req.temperature,
-        max_tokens=req.max_tokens,
-        owner_id=current_user.id,
-        debug=True,
-    )
-    return AIContinuationDebugResponse(**result)
+    import asyncio
+    try:
+        result = await asyncio.wait_for(
+            continuation_pipeline_service.run(
+                db,
+                project_id=req.project_id,
+                chapter_id=req.chapter_id,
+                user_text=req.text,
+                user_instruction=req.instruction,
+                model_provider=req.model_provider,
+                model_id=req.model_id,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                owner_id=current_user.id,
+                debug=True,
+            ),
+            timeout=80,
+        )
+        return result
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="Pipeline 调试超时（80秒）：模型响应过慢，请尝试切换到更快的模型（如 deepseek-v3）后重试。",
+        )
+    except Exception as exc:
+        import traceback, sys
+        print(f"=== DEBUG PIPELINE ERROR ===", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        raise
 
 
 @router.post("/story-qa", response_model=StoryQAResponse)

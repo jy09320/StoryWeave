@@ -1,8 +1,11 @@
+import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 def build_error_response(*, code: str, message: str, details: Any = None) -> dict[str, Any]:
@@ -39,7 +42,12 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def unexpected_exception_handler(_: Request, __: Exception) -> JSONResponse:
+    async def unexpected_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+        import traceback, sys
+        print(f"=== UNHANDLED EXCEPTION ===", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        print(f"=== END EXCEPTION ===", file=sys.stderr)
+        sys.stderr.flush()
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=build_error_response(

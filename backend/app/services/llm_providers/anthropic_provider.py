@@ -11,8 +11,12 @@ import logging
 from collections.abc import AsyncIterator
 
 from anthropic import AsyncAnthropic
+import httpx
 
 logger = logging.getLogger(__name__)
+
+# Global timeout for LLM API calls (connect, read, write, pool)
+_LLM_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
 
 
 class AnthropicProvider:
@@ -36,7 +40,7 @@ class AnthropicProvider:
         key = self._cache_key(api_key, base_url)
         client = self._clients.get(key)
         if client is None:
-            client = AsyncAnthropic(api_key=api_key, base_url=base_url)
+            client = AsyncAnthropic(api_key=api_key, base_url=base_url, timeout=_LLM_TIMEOUT)
             self._clients[key] = client
         return client
 
