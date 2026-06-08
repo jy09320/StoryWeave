@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +126,10 @@ def is_transient_error(error: Exception) -> bool:
     return any(phrase in text for phrase in _TRANSIENT_PHRASES)
 
 
-async def with_transient_retry[T](
+T = TypeVar("T")
+
+
+async def with_transient_retry(
     fn: Callable[[], Any],
     *,
     max_retries: int = TRANSIENT_LLM_RETRIES,

@@ -381,6 +381,18 @@ export interface AIGCDetectionResult {
   summary: string
 }
 
+export interface AIContinuationSubmitResponse {
+  request_id: string
+  status: 'processing' | 'queued'
+}
+
+export interface AIContinuationPollResponse {
+  request_id: string
+  status: 'processing' | 'running' | 'succeeded' | 'failed'
+  stage?: string
+  error?: string
+}
+
 export interface AIContinuationGenerateResponse {
   final_content: string
   continuity_report: AIContinuationReport

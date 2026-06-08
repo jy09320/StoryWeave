@@ -93,11 +93,41 @@ export async function getAIRetrievalPreview(payload: AIGeneratePayload) {
   return data
 }
 
-export async function generateWithContinuationPipeline(payload: AIGeneratePayload) {
-  const { data } = await apiClient.post<AIContinuationGenerateResponse>('/ai/continuation/generate', payload, {
-    timeout: 300_000,
-  })
-  return data
+export async function generateWithContinuationPipeline(
+  payload: AIGeneratePayload,
+  options?: { onStage?: (stage: string) => void; signal?: AbortSignal },
+): Promise<AIContinuationGenerateResponse> {
+  // Step 1: Submit job (fire-and-forget, returns 202)
+  const { data: submitData } = await apiClient.post<{ request_id: string; status: string }>(
+    '/ai/continuation/generate',
+    payload,
+  )
+  const { request_id } = submitData
+
+  // Step 2: Poll for result
+  const pollInterval = 5000 // 5s
+  const maxPolls = 180 // 15 min max
+  for (let i = 0; i < maxPolls; i++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+
+    const { data: resultData, status } = await apiClient.get<AIContinuationGenerateResponse>(
+      `/ai/continuation/result/${request_id}`,
+    )
+
+    if (status === 200) {
+      return resultData
+    }
+
+    // Still processing (202)
+    const stageData = resultData as unknown as { stage?: string }
+    options?.onStage?.(stageData.stage ?? 'processing')
+
+    await new Promise((resolve) => setTimeout(resolve, pollInterval))
+  }
+
+  throw new Error('Pipeline 生成超时（15分钟）')
 }
 
 export async function streamContinuationPipeline(
@@ -109,7 +139,7 @@ export async function streamContinuationPipeline(
   },
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ) {
-  const timeoutMs = options?.timeoutMs ?? 300_000
+  const timeoutMs = options?.timeoutMs ?? 900_000 // 15 min for slow models like deepseek-r1
   const timeoutController = createTimeoutController(timeoutMs, options?.signal)
 
   try {
