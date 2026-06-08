@@ -11,7 +11,13 @@ PROJECT_TYPE_VALUES = {"original", "fanfiction", "acg", "tv_movie"}
 PROJECT_STATUS_VALUES = {"draft", "active", "paused", "completed"}
 PROJECT_CHANNEL_VALUES = {"male", "female", "general"}
 CHAPTER_STATUS_VALUES = {"draft", "writing", "review", "done"}
-AI_PROVIDER_VALUES = {"openai", "anthropic", "openai_compatible"}
+AI_PROVIDER_VALUES = {
+    "openai", "anthropic", "openai_compatible",
+    "deepseek", "moonshot", "zhipu", "bailian", "minimax",
+    "siliconflow", "openrouter", "ollama", "google", "mistral",
+    "groq", "together", "fireworks", "baidu", "spark",
+    "azure", "ppio", "cohere", "replicate", "cloudflare", "xai",
+}
 
 
 def normalize_optional_text(value: str | None) -> str | None:
