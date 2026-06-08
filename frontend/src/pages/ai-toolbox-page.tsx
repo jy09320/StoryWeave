@@ -11,6 +11,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { readToolboxInputDraft, writeToolboxInputDraft } from '@/lib/ai-toolbox-context'
 import { readEditorRouteContext } from '@/lib/editor-route-context'
@@ -20,6 +21,7 @@ import {
   isAbortError,
   listAIRuntimeModels,
   streamGenerate,
+  askStoryQA,
   type AIModelOption,
 } from '@/services/ai'
 import { getProject } from '@/services/projects'
@@ -29,7 +31,7 @@ const TOOLBOX_RESULT_DRAFT_KEY = 'storyweave.toolbox-result-draft'
 
 type TemplateTaskType = 'continue' | 'rewrite' | 'consistency'
 type TemplateKind = 'template' | 'workflow'
-type TemplateCategory = 'fanfiction' | 'novel' | 'character' | 'plot' | 'world'
+type TemplateCategory = 'fanfiction' | 'novel' | 'character' | 'plot' | 'world' | 'analysis'
 type SendBackMode = 'append' | 'replace'
 
 interface TemplateDefinition {
@@ -75,6 +77,7 @@ const categoryMeta: Array<{ value: 'all' | TemplateCategory; label: string }> = 
   { value: 'character', label: '角色塑造' },
   { value: 'plot', label: '剧情推进' },
   { value: 'world', label: '世界观设定' },
+  { value: 'analysis', label: '分析工具' },
 ]
 
 const templateLibrary: TemplateDefinition[] = [
@@ -206,6 +209,21 @@ const templateLibrary: TemplateDefinition[] = [
       '请从角色设定、世界规则、因果逻辑和时间线四个维度检查用户给出的内容。输出时使用清晰列表，说明冲突点、冲突依据、影响范围和修改建议。',
     steps: ['读取上下文', '逐维度检查冲突', '输出可执行修正建议'],
   },
+  {
+    id: 'story-qa',
+    title: '故事问答',
+    summary: '向你的故事提问，获取基于已有内容的准确回答。',
+    category: 'analysis',
+    kind: 'template',
+    task: 'consistency',
+    scene: '适合查设定、问角色关系、确认时间线、核实细节',
+    output: '基于项目上下文的准确回答 + 来源引用',
+    tags: ['问答', '检索', '设定'],
+    promptLabel: '你的问题',
+    placeholder: '例如：第三章里林晚对陈默说了什么关键的话？她当时知道真相吗？',
+    instruction: '你是一个故事分析助手。请根据用户提供的项目上下文（世界观、角色、章节内容），准确回答用户的问题。回答时必须引用具体的章节或内容片段作为依据。如果上下文中找不到答案，请明确说明。',
+    steps: ['检索项目上下文', '定位相关内容', '给出准确回答并标注来源'],
+  },
 ]
 
 const taskTemplateMap: Record<TemplateTaskType, string> = {
@@ -285,7 +303,15 @@ export function AIToolboxPage() {
   const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
   const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [isModelDialogOpen, setIsModelDialogOpen] = useState(false)
+  const [routingProfile, setRoutingProfile] = useState(() => {
+    try { return localStorage.getItem('storyweave.routing-profile') || 'balanced' } catch { return 'balanced' }
+  })
   const generationAbortRef = useRef<AbortController | null>(null)
+  const [generationMeta, setGenerationMeta] = useState<{
+    model: string
+    provider: string
+    elapsedMs: number
+  } | null>(null)
 
   const selectedTemplate = useMemo(() => getTemplateById(selectedTemplateId), [selectedTemplateId])
 
@@ -403,6 +429,41 @@ export function AIToolboxPage() {
       return
     }
 
+    if (selectedTemplate.id === 'story-qa') {
+      const question = input
+      generationAbortRef.current?.abort()
+      const abortController = new AbortController()
+      generationAbortRef.current = abortController
+      const requestId = Date.now()
+
+      setGenerationMeta(null)
+      setGeneration(prev => ({ ...prev, result: '', isGenerating: true, requestId }))
+
+      try {
+        const startTime = Date.now()
+        const response = await askStoryQA({ project_id: projectId || '', question })
+        const answerText = response.answer + (response.sources.length > 0
+          ? '\n\n【来源引用】\n' + response.sources.map(s => `· ${s.label}${s.chapter_order ? ` (第${s.chapter_order}章)` : ''}${s.excerpt ? `：${s.excerpt}` : ''}`).join('\n')
+          : '')
+        setGeneration(prev => {
+          if (prev.requestId !== requestId) return prev
+          return { ...prev, result: answerText }
+        })
+        setGenerationMeta({
+          model: selectedModelId || 'story-qa',
+          provider: selectedProvider || 'local',
+          elapsedMs: Date.now() - startTime,
+        })
+        toast.success('问答完成')
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : '问答失败')
+      } finally {
+        setGeneration(prev => ({ ...prev, isGenerating: false }))
+        if (generationAbortRef.current === abortController) generationAbortRef.current = null
+      }
+      return
+    }
+
     if (!selectedProvider || !selectedModelId) {
       toast.error('请先在设置中心完成模型配置')
       return
@@ -413,6 +474,7 @@ export function AIToolboxPage() {
     generationAbortRef.current = abortController
     const requestId = Date.now()
 
+    setGenerationMeta(null)
     setGeneration((prev) => ({
       ...prev,
       result: '',
@@ -428,9 +490,12 @@ export function AIToolboxPage() {
       model_provider: selectedProvider,
       model_id: selectedModelId,
       temperature: selectedTemplate.task === 'consistency' ? 0.4 : 0.8,
+      routing_profile: routingProfile === 'custom' ? undefined : routingProfile,
+      step_overrides: (() => { try { const raw = localStorage.getItem('storyweave.routing-overrides'); return raw ? JSON.parse(raw) : undefined } catch { return undefined } })(),
     }
 
     try {
+      const startTime = Date.now()
       await streamGenerate(
         payload,
         (chunk) => {
@@ -448,6 +513,11 @@ export function AIToolboxPage() {
         { signal: abortController.signal, timeoutMs: 90_000, retryCount: 1 },
       )
 
+      setGenerationMeta({
+        model: selectedModelId,
+        provider: selectedProvider,
+        elapsedMs: Date.now() - startTime,
+      })
       toast.success('模板已生成完成')
     } catch (error) {
       if (isAbortError(error)) {
@@ -765,6 +835,22 @@ export function AIToolboxPage() {
                 </span>
               </div>
 
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">路由配置：</span>
+                <Select value={routingProfile} onValueChange={(v) => { setRoutingProfile(v); try { localStorage.setItem('storyweave.routing-profile', v) } catch {} }}>
+                  <SelectTrigger className="w-36 h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="balanced">均衡</SelectItem>
+                    <SelectItem value="cost_optimized">省钱优先</SelectItem>
+                    <SelectItem value="quality_first">质量优先</SelectItem>
+                    <SelectItem value="speed_first">速度优先</SelectItem>
+                    <SelectItem value="custom">自定义</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
               <div className="flex flex-wrap gap-3">
                 <Button
                   className="rounded-xl"
@@ -802,6 +888,13 @@ export function AIToolboxPage() {
                 className="min-h-[320px] rounded-xl border-border bg-background text-foreground"
                 placeholder="运行模板后，生成结果会出现在这里。"
               />
+
+              {generationMeta && (
+                <div className="flex flex-wrap gap-3 text-xs text-muted-foreground border-t border-border pt-3 mt-3">
+                  <span>模型：{generationMeta.provider}/{generationMeta.model}</span>
+                  <span>耗时：{(generationMeta.elapsedMs / 1000).toFixed(1)}s</span>
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-3">
                 <Button variant="outline" className="rounded-xl" onClick={() => void handleCopyResult()}>
