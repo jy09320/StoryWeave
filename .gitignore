@@ -16,3 +16,8 @@ skills-lock.json
 
 # Pitch (local preview only)
 docs/pitch/
+
+# Test artifacts
+*.db
+backend/tests/pipeline_result.json
+backend/tests/req_body.json
