@@ -104,3 +104,29 @@ def make_asset_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
         return json.dumps(result, ensure_ascii=False)
 
     return [query_world_setting, query_characters, draft_world_setting_update, draft_character_actions]
+
+
+def make_unified_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
+    """Create tools for the unified AI assistant.
+
+    Includes all asset tools plus story_qa and generate_chapter_outline.
+    """
+    from app.services.ai_service import ai_service
+
+    asset_tools = make_asset_tools(db=db, project=project)
+
+    @tool
+    async def story_qa(question: str) -> str:
+        """回答关于故事内容的问题。当用户询问角色、剧情、世界观相关问题时使用。
+
+        Args:
+            question: 用户的问题
+        """
+        result = await ai_service.story_qa(
+            db,
+            project_id=project.id,
+            question=question,
+        )
+        return json.dumps(result, ensure_ascii=False)
+
+    return asset_tools + [story_qa]
