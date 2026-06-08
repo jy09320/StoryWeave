@@ -41,7 +41,7 @@ function checkStatusLabel(status: DoctorReport['overall']) {
 }
 
 export function SettingsTabDoctor() {
-  const [selectedConfigId, setSelectedConfigId] = useState<string>('')
+  const [selectedConfigId, setSelectedConfigId] = useState<string>('__default__')
   const [expandedChecks, setExpandedChecks] = useState<Set<number>>(new Set())
 
   const configsQuery = useQuery({
@@ -50,7 +50,7 @@ export function SettingsTabDoctor() {
   })
 
   const doctorMutation = useMutation({
-    mutationFn: () => runDoctor(selectedConfigId || undefined),
+    mutationFn: () => runDoctor(selectedConfigId === '__default__' ? undefined : selectedConfigId),
     onSuccess: () => {
       toast.success('诊断完成')
     },
@@ -96,7 +96,7 @@ export function SettingsTabDoctor() {
                   <SelectValue placeholder="当前活跃配置" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">当前活跃配置</SelectItem>
+                  <SelectItem value="__default__">当前活跃配置</SelectItem>
                   {configs.map((config) => (
                     <SelectItem key={config.id} value={config.id}>
                       {config.name}
