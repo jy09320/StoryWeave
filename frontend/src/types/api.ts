@@ -407,6 +407,16 @@ export interface AIGCDetectionResult {
   summary: string
 }
 
+export interface RevisionInfo {
+  revision_applied: boolean
+  revision_rejected?: boolean
+  classification?: string
+  mode?: string
+  original_score?: number
+  revised_score?: number
+  fixed_issues?: string[]
+}
+
 export interface AIContinuationSubmitResponse {
   request_id: string
   status: 'processing' | 'queued'
@@ -422,16 +432,8 @@ export interface AIContinuationPollResponse {
 export interface AIContinuationGenerateResponse {
   final_content: string
   continuity_report: AIContinuationReport
-  aigc_detection?: AIGCDetectionResult
-  revision_applied?: boolean
-  revision_info?: {
-    classification?: string
-    mode_used?: string
-    original_score?: number
-    revised_score?: number
-    fixed_issues?: string[]
-    revision_rejected?: boolean
-  }
+  aigc_detection?: AIGCDetectionResult | null
+  revision_info?: RevisionInfo | null
   warnings: string[]
   fallbacks: string[]
   trace: AIContinuationTraceStep[]
