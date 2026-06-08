@@ -20,6 +20,7 @@ import {
   isAbortError,
   listAIRuntimeModels,
   streamGenerate,
+  askStoryQA,
   type AIModelOption,
 } from '@/services/ai'
 import { getProject } from '@/services/projects'
@@ -29,7 +30,7 @@ const TOOLBOX_RESULT_DRAFT_KEY = 'storyweave.toolbox-result-draft'
 
 type TemplateTaskType = 'continue' | 'rewrite' | 'consistency'
 type TemplateKind = 'template' | 'workflow'
-type TemplateCategory = 'fanfiction' | 'novel' | 'character' | 'plot' | 'world'
+type TemplateCategory = 'fanfiction' | 'novel' | 'character' | 'plot' | 'world' | 'analysis'
 type SendBackMode = 'append' | 'replace'
 
 interface TemplateDefinition {
@@ -75,6 +76,7 @@ const categoryMeta: Array<{ value: 'all' | TemplateCategory; label: string }> = 
   { value: 'character', label: '角色塑造' },
   { value: 'plot', label: '剧情推进' },
   { value: 'world', label: '世界观设定' },
+  { value: 'analysis', label: '分析工具' },
 ]
 
 const templateLibrary: TemplateDefinition[] = [
@@ -205,6 +207,21 @@ const templateLibrary: TemplateDefinition[] = [
     instruction:
       '请从角色设定、世界规则、因果逻辑和时间线四个维度检查用户给出的内容。输出时使用清晰列表，说明冲突点、冲突依据、影响范围和修改建议。',
     steps: ['读取上下文', '逐维度检查冲突', '输出可执行修正建议'],
+  },
+  {
+    id: 'story-qa',
+    title: '故事问答',
+    summary: '向你的故事提问，获取基于已有内容的准确回答。',
+    category: 'analysis',
+    kind: 'template',
+    task: 'consistency',
+    scene: '适合查设定、问角色关系、确认时间线、核实细节',
+    output: '基于项目上下文的准确回答 + 来源引用',
+    tags: ['问答', '检索', '设定'],
+    promptLabel: '你的问题',
+    placeholder: '例如：第三章里林晚对陈默说了什么关键的话？她当时知道真相吗？',
+    instruction: '你是一个故事分析助手。请根据用户提供的项目上下文（世界观、角色、章节内容），准确回答用户的问题。回答时必须引用具体的章节或内容片段作为依据。如果上下文中找不到答案，请明确说明。',
+    steps: ['检索项目上下文', '定位相关内容', '给出准确回答并标注来源'],
   },
 ]
 
@@ -400,6 +417,34 @@ export function AIToolboxPage() {
     const input = generation.input.trim()
     if (!input) {
       toast.error('请先填写模板输入内容')
+      return
+    }
+
+    if (selectedTemplate.id === 'story-qa') {
+      const question = input
+      generationAbortRef.current?.abort()
+      const abortController = new AbortController()
+      generationAbortRef.current = abortController
+      const requestId = Date.now()
+
+      setGeneration(prev => ({ ...prev, result: '', isGenerating: true, requestId }))
+
+      try {
+        const response = await askStoryQA({ project_id: projectId || '', question })
+        const answerText = response.answer + (response.sources.length > 0
+          ? '\n\n【来源引用】\n' + response.sources.map(s => `· ${s.label}${s.chapter_order ? ` (第${s.chapter_order}章)` : ''}${s.excerpt ? `：${s.excerpt}` : ''}`).join('\n')
+          : '')
+        setGeneration(prev => {
+          if (prev.requestId !== requestId) return prev
+          return { ...prev, result: answerText }
+        })
+        toast.success('问答完成')
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : '问答失败')
+      } finally {
+        setGeneration(prev => ({ ...prev, isGenerating: false }))
+        if (generationAbortRef.current === abortController) generationAbortRef.current = null
+      }
       return
     }
 
