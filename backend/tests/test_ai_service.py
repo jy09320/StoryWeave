@@ -245,3 +245,259 @@ class TestLoadGenerationContext:
         assert set(result.keys()) == {
             "project", "chapter", "previous_chapter", "recent_memories", "story_memory"
         }
+
+
+# ---------------------------------------------------------------------------
+# Task 8: Client cache key uses SHA256 hash instead of raw tuples
+# ---------------------------------------------------------------------------
+
+class TestCacheKeyHash:
+    """Verify _cache_key produces deterministic hashes and never stores raw API keys."""
+
+    @pytest.fixture
+    def service(self):
+        return AIService()
+
+    def test_cache_key_is_hash_string(self, service):
+        key = service._cache_key("sk-secret-123", "https://api.example.com")
+        assert isinstance(key, str)
+        assert len(key) == 16
+        # Should be hex characters only
+        assert all(c in "0123456789abcdef" for c in key)
+
+    def test_cache_key_deterministic(self, service):
+        k1 = service._cache_key("sk-abc", "https://api.example.com")
+        k2 = service._cache_key("sk-abc", "https://api.example.com")
+        assert k1 == k2
+
+    def test_cache_key_different_for_different_inputs(self, service):
+        k1 = service._cache_key("sk-abc", "https://api.example.com")
+        k2 = service._cache_key("sk-xyz", "https://api.example.com")
+        assert k1 != k2
+
+    def test_cache_key_handles_none(self, service):
+        k = service._cache_key(None, None)
+        assert isinstance(k, str)
+        assert len(k) == 16
+
+    def test_openai_client_cache_uses_hash_key(self, service):
+        """Verify that the internal dict uses hash keys, not raw tuples."""
+        with patch("app.services.ai_service.AsyncOpenAI") as mock_cls:
+            mock_cls.return_value = MagicMock()
+            service.get_openai_client("sk-test", "https://api.openai.com")
+
+        # The dict key should be a string (hash), not a tuple
+        assert len(service._openai_clients) == 1
+        key = next(iter(service._openai_clients))
+        assert isinstance(key, str)
+        assert len(key) == 16
+        # Verify it does NOT contain the raw API key
+        assert "sk-test" not in key
+
+    def test_anthropic_client_cache_uses_hash_key(self, service):
+        with patch("app.services.ai_service.AsyncAnthropic") as mock_cls:
+            mock_cls.return_value = MagicMock()
+            service.get_anthropic_client("sk-ant-test", "https://api.anthropic.com")
+
+        assert len(service._anthropic_clients) == 1
+        key = next(iter(service._anthropic_clients))
+        assert isinstance(key, str)
+        assert len(key) == 16
+        assert "sk-ant-test" not in key
+
+    def test_same_inputs_reuse_cached_client(self, service):
+        with patch("app.services.ai_service.AsyncOpenAI") as mock_cls:
+            mock_instance = MagicMock()
+            mock_cls.return_value = mock_instance
+            c1 = service.get_openai_client("sk-abc", "https://api.openai.com")
+            c2 = service.get_openai_client("sk-abc", "https://api.openai.com")
+
+        assert c1 is c2
+        mock_cls.assert_called_once()  # only one client created
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Anthropic config respects DB config instead of silently overriding
+# ---------------------------------------------------------------------------
+
+class TestResolveRuntimeConfigAnthropic:
+    """Verify Anthropic provider uses DB config with env-var fallback."""
+
+    @pytest.fixture
+    def service(self):
+        return AIService()
+
+    @pytest.mark.asyncio
+    async def test_anthropic_uses_db_api_key(self, service):
+        """When DB has api_key configured, Anthropic should use it."""
+        db = AsyncMock()
+
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
+             patch("app.services.ai_service.settings") as mock_settings:
+            mock_config.get_effective_config = AsyncMock(return_value={
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-4-20250514",
+                "api_key": "db-anthropic-key",
+                "base_url": "https://db-anthropic.example.com",
+            })
+            mock_settings.ANTHROPIC_API_KEY = "env-anthropic-key"
+            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
+
+            result = await service.resolve_runtime_config(db, "anthropic", None)
+
+        assert result["api_key"] == "db-anthropic-key"
+        assert result["base_url"] == "https://db-anthropic.example.com"
+        assert result["service"] == "anthropic"
+
+    @pytest.mark.asyncio
+    async def test_anthropic_falls_back_to_env_key(self, service):
+        """When DB api_key is None/empty, Anthropic should fall back to env var."""
+        db = AsyncMock()
+
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
+             patch("app.services.ai_service.settings") as mock_settings:
+            mock_config.get_effective_config = AsyncMock(return_value={
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-4-20250514",
+                "api_key": None,
+                "base_url": None,
+            })
+            mock_settings.ANTHROPIC_API_KEY = "env-anthropic-key"
+            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
+
+            result = await service.resolve_runtime_config(db, "anthropic", None)
+
+        assert result["api_key"] == "env-anthropic-key"
+        assert result["base_url"] == "https://env-anthropic.example.com"
+
+    @pytest.mark.asyncio
+    async def test_anthropic_base_url_from_db(self, service):
+        """When DB base_url is provided, it should be used for Anthropic."""
+        db = AsyncMock()
+
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
+             patch("app.services.ai_service.settings") as mock_settings:
+            mock_config.get_effective_config = AsyncMock(return_value={
+                "provider": "anthropic",
+                "model_id": "claude-sonnet-4-20250514",
+                "api_key": "db-key",
+                "base_url": "https://custom-proxy.example.com",
+            })
+            mock_settings.ANTHROPIC_API_KEY = "env-key"
+            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
+
+            result = await service.resolve_runtime_config(db, "anthropic", None)
+
+        assert result["base_url"] == "https://custom-proxy.example.com"
+
+
+# ---------------------------------------------------------------------------
+# Task 7: Model card constraints applied in generate_stream and generate_text
+# ---------------------------------------------------------------------------
+
+class TestModelCardConstraintsInGenerateMethods:
+    """Verify _apply_model_card_constraints is called in generate_stream and generate_text."""
+
+    @pytest.fixture
+    def service(self):
+        return AIService()
+
+    @pytest.mark.asyncio
+    async def test_generate_stream_applies_constraints(self, service):
+        """generate_stream should call _apply_model_card_constraints."""
+        db = AsyncMock()
+
+        with patch.object(service, "build_generation_instruction", new_callable=AsyncMock, return_value="instr"), \
+             patch.object(service, "resolve_runtime_config", new_callable=AsyncMock, return_value={
+                 "provider": "openai",
+                 "model_id": "gpt-4o",
+                 "api_key": "sk-test",
+                 "base_url": "https://api.openai.com",
+                 "service": "openai",
+             }), \
+             patch.object(service, "_apply_model_card_constraints", return_value=(0.5, 4096, False)) as mock_constraints, \
+             patch.object(service, "generate_stream_openai", new_callable=MagicMock) as mock_openai:
+
+            async def fake_stream(**kwargs):
+                yield "hello"
+
+            mock_openai.side_effect = fake_stream
+
+            chunks = []
+            async for chunk in service.generate_stream(
+                db, project_id="p1", chapter_id="c1",
+                text="text", instruction="instr",
+                model_provider="openai", model_id="gpt-4o",
+                temperature=2.0, max_tokens=8000,
+            ):
+                chunks.append(chunk)
+
+        mock_constraints.assert_called_once_with("openai", "gpt-4o", 2.0, 8000)
+        # The clamped values should be passed to the provider
+        call_kwargs = mock_openai.call_args[1]
+        assert call_kwargs["temperature"] == 0.5
+        assert call_kwargs["max_tokens"] == 4096
+
+    @pytest.mark.asyncio
+    async def test_generate_text_applies_constraints(self, service):
+        """generate_text should call _apply_model_card_constraints."""
+        db = AsyncMock()
+
+        with patch.object(service, "build_generation_instruction", new_callable=AsyncMock, return_value="instr"), \
+             patch.object(service, "resolve_runtime_config", new_callable=AsyncMock, return_value={
+                 "provider": "openai",
+                 "model_id": "gpt-4o",
+                 "api_key": "sk-test",
+                 "base_url": "https://api.openai.com",
+                 "service": "openai",
+             }), \
+             patch.object(service, "_apply_model_card_constraints", return_value=(0.5, 4096, False)) as mock_constraints, \
+             patch.object(service, "_generate_openai_non_stream_text", new_callable=AsyncMock, return_value="result") as mock_text:
+
+            result = await service.generate_text(
+                db, project_id="p1", chapter_id="c1",
+                text="text", instruction="instr",
+                model_provider="openai", model_id="gpt-4o",
+                temperature=2.0, max_tokens=8000,
+            )
+
+        mock_constraints.assert_called_once_with("openai", "gpt-4o", 2.0, 8000)
+        call_kwargs = mock_text.call_args[1]
+        assert call_kwargs["temperature"] == 0.5
+        assert call_kwargs["max_tokens"] == 4096
+        assert result == "result"
+
+    @pytest.mark.asyncio
+    async def test_generate_stream_anthropic_applies_constraints(self, service):
+        """generate_stream with anthropic provider should also apply constraints."""
+        db = AsyncMock()
+
+        with patch.object(service, "build_generation_instruction", new_callable=AsyncMock, return_value="instr"), \
+             patch.object(service, "resolve_runtime_config", new_callable=AsyncMock, return_value={
+                 "provider": "anthropic",
+                 "model_id": "claude-sonnet-4-20250514",
+                 "api_key": "sk-ant",
+                 "base_url": "https://api.anthropic.com",
+                 "service": "anthropic",
+             }), \
+             patch.object(service, "_apply_model_card_constraints", return_value=(0.7, 4096, False)) as mock_constraints, \
+             patch.object(service, "generate_stream_anthropic", new_callable=MagicMock) as mock_anthropic:
+
+            async def fake_stream(**kwargs):
+                yield "hello"
+
+            mock_anthropic.side_effect = fake_stream
+
+            chunks = []
+            async for chunk in service.generate_stream(
+                db, project_id="p1", chapter_id="c1",
+                text="text", instruction="instr",
+                model_provider="anthropic", model_id="claude-sonnet-4-20250514",
+                temperature=2.0, max_tokens=8000,
+            ):
+                chunks.append(chunk)
+
+        mock_constraints.assert_called_once_with("anthropic", "claude-sonnet-4-20250514", 2.0, 8000)
+        call_kwargs = mock_anthropic.call_args[1]
+        assert call_kwargs["temperature"] == 0.7
+        assert call_kwargs["max_tokens"] == 4096

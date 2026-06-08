@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+import hashlib
 import logging
 import re
 from typing import Any
@@ -30,23 +31,28 @@ logger = logging.getLogger(__name__)
 
 class AIService:
     def __init__(self):
-        self._openai_clients: dict[tuple[str | None, str | None], AsyncOpenAI] = {}
-        self._anthropic_clients: dict[tuple[str | None, str | None], AsyncAnthropic] = {}
+        self._openai_clients: dict[str, AsyncOpenAI] = {}
+        self._anthropic_clients: dict[str, AsyncAnthropic] = {}
+
+    @staticmethod
+    def _cache_key(api_key: str | None, base_url: str | None) -> str:
+        raw = f"{api_key or ''}:{base_url or ''}"
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
     def get_openai_client(self, api_key: str | None, base_url: str | None) -> AsyncOpenAI:
-        cache_key = (api_key, base_url)
-        client = self._openai_clients.get(cache_key)
+        key = self._cache_key(api_key, base_url)
+        client = self._openai_clients.get(key)
         if client is None:
             client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-            self._openai_clients[cache_key] = client
+            self._openai_clients[key] = client
         return client
 
     def get_anthropic_client(self, api_key: str | None, base_url: str | None) -> AsyncAnthropic:
-        cache_key = (api_key, base_url)
-        client = self._anthropic_clients.get(cache_key)
+        key = self._cache_key(api_key, base_url)
+        client = self._anthropic_clients.get(key)
         if client is None:
             client = AsyncAnthropic(api_key=api_key, base_url=base_url)
-            self._anthropic_clients[cache_key] = client
+            self._anthropic_clients[key] = client
         return client
 
     def _clip_text(self, value: str | None, limit: int = 400) -> str | None:
@@ -606,8 +612,8 @@ class AIService:
             return {
                 "provider": provider,
                 "model_id": model_id,
-                "api_key": settings.ANTHROPIC_API_KEY,
-                "base_url": settings.ANTHROPIC_BASE_URL,
+                "api_key": str(config["api_key"] or settings.ANTHROPIC_API_KEY),
+                "base_url": str(base_url) if base_url else settings.ANTHROPIC_BASE_URL,
                 "service": "anthropic",
             }
 
@@ -907,6 +913,11 @@ class AIService:
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
 
+        service = str(runtime_config.get("service") or provider)
+        temperature, max_tokens, _ = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
+
         if provider == "anthropic":
             async for chunk in self.generate_stream_anthropic(
                 api_key=api_key,
@@ -958,6 +969,11 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+
+        service = str(runtime_config.get("service") or provider)
+        temperature, max_tokens, _ = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
 
         if provider == "anthropic":
             return await self.generate_text_anthropic(
