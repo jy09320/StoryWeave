@@ -783,6 +783,7 @@ class AIRuntimeConfigResponse(ORMResponseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AIRuntimeSettingResponse(ORMResponseModel):
@@ -792,6 +793,7 @@ class AIRuntimeSettingResponse(ORMResponseModel):
     api_key_masked: str | None
     source: str
     updated_at: datetime | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AIRuntimeConfigListResponse(BaseModel):

@@ -28,6 +28,7 @@ from app.services.model_cards import (
     list_all_services,
     list_models_for_service,
     lookup_model,
+    validate_model_provider_match,
 )
 from app.services.runtime_ai_config import mask_api_key, runtime_ai_config_service
 from app.services.step_model_router import get_routing_profiles
@@ -47,7 +48,7 @@ def _capability_unsupported(summary: str, detail: str | None = None) -> AIRuntim
     return AIRuntimeCapabilityItemResponse(status="unsupported", summary=summary, detail=detail)
 
 
-def _config_to_response(config) -> AIRuntimeConfigResponse:
+def _config_to_response(config, warnings: list[str] | None = None) -> AIRuntimeConfigResponse:
     return AIRuntimeConfigResponse(
         id=config.id,
         name=config.name,
@@ -58,7 +59,16 @@ def _config_to_response(config) -> AIRuntimeConfigResponse:
         is_active=config.is_active,
         created_at=config.created_at,
         updated_at=config.updated_at,
+        warnings=warnings or [],
     )
+
+
+def _model_provider_warning(model_id: str | None, provider: str | None) -> list[str]:
+    """Return list of warning messages if model doesn't belong to provider."""
+    if not model_id or not provider:
+        return []
+    is_valid, msg = validate_model_provider_match(model_id, provider)
+    return [msg] if not is_valid else []
 
 
 @router.get("/runtime-settings", response_model=AIRuntimeSettingResponse)
@@ -91,6 +101,7 @@ async def update_ai_runtime_settings(
         base_url=data.base_url,
         api_key=data.api_key,
     )
+    warnings = _model_provider_warning(data.model_id, data.provider)
     return AIRuntimeSettingResponse(
         provider=saved.provider,
         model_id=saved.model_id,
@@ -98,6 +109,7 @@ async def update_ai_runtime_settings(
         api_key_masked=mask_api_key(saved.api_key),
         source="database",
         updated_at=saved.updated_at,
+        warnings=warnings,
     )
 
 
@@ -127,7 +139,8 @@ async def create_ai_runtime_config(
         base_url=data.base_url,
         api_key=data.api_key,
     )
-    return _config_to_response(config)
+    warnings = _model_provider_warning(data.model_id, data.provider)
+    return _config_to_response(config, warnings)
 
 
 @router.put("/runtime-settings/configs/{config_id}", response_model=AIRuntimeConfigResponse)
@@ -149,7 +162,11 @@ async def update_ai_runtime_config(
     )
     if not config:
         raise HTTPException(status_code=404, detail="Config not found")
-    return _config_to_response(config)
+    # Use submitted values if provided, otherwise fall back to saved config values
+    check_provider = data.provider or config.provider
+    check_model_id = data.model_id or config.model_id
+    warnings = _model_provider_warning(check_model_id, check_provider)
+    return _config_to_response(config, warnings)
 
 
 @router.delete("/runtime-settings/configs/{config_id}")

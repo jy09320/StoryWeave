@@ -312,6 +312,31 @@ def list_all_services() -> list[ProviderPreset]:
     return list(PROVIDER_PRESETS.values())
 
 
+def validate_model_provider_match(model_id: str, provider: str) -> tuple[bool, str]:
+    """Validate that a model_id belongs to the given provider.
+
+    Returns (is_valid, message).
+    - If model_id is found in MODEL_CARDS and its provider doesn't match, returns (False, warning_message)
+    - If model_id is unknown (not in MODEL_CARDS), allows it (custom models are fine)
+    - If either param is empty, allows it
+    """
+    if not model_id or not provider:
+        return True, ""
+
+    card = lookup_model(model_id, provider)
+    if card is None:
+        # Model not found under this provider — check if it exists under a different one
+        card = lookup_model(model_id)
+        if card:
+            return False, f"模型 {model_id} 属于 {card.provider}，不是 {provider}"
+        return True, ""  # Unknown model, allow it (user may use custom model)
+
+    if card.provider and card.provider != provider:
+        return False, f"模型 {model_id} 属于 {card.provider}，不是 {provider}"
+
+    return True, ""
+
+
 def guess_service_from_base_url(base_url: str | None) -> str | None:
     """Guess provider service from base URL."""
     if not base_url:

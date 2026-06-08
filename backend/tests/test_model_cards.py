@@ -15,6 +15,7 @@ from app.services.model_cards import (
     list_all_services,
     list_models_for_service,
     lookup_model,
+    validate_model_provider_match,
 )
 
 
@@ -181,3 +182,58 @@ class TestModelCardFields:
             assert card.context_window > 0, f"Card {cid} invalid context_window"
             assert len(card.temperature_range) == 2, f"Card {cid} invalid temperature_range"
             assert card.status in ("active", "deprecated", "disabled"), f"Card {cid} invalid status"
+
+
+class TestValidateModelProviderMatch:
+    """Test model-provider validation."""
+
+    def test_matching_provider(self):
+        """Known model with correct provider passes."""
+        is_valid, msg = validate_model_provider_match("gpt-4o", "openai")
+        assert is_valid is True
+        assert msg == ""
+
+    def test_mismatched_provider(self):
+        """Known model with wrong provider returns warning."""
+        is_valid, msg = validate_model_provider_match("gpt-4o", "deepseek")
+        assert is_valid is False
+        assert "openai" in msg
+
+    def test_anthropic_model_wrong_provider(self):
+        is_valid, msg = validate_model_provider_match("claude-sonnet-4-6", "openai")
+        assert is_valid is False
+        assert "anthropic" in msg
+
+    def test_unknown_model_allowed(self):
+        """Unknown model IDs (custom models) are allowed."""
+        is_valid, msg = validate_model_provider_match("my-custom-model", "openai")
+        assert is_valid is True
+        assert msg == ""
+
+    def test_empty_model_id(self):
+        """Empty model_id is allowed (no validation)."""
+        is_valid, msg = validate_model_provider_match("", "openai")
+        assert is_valid is True
+
+    def test_empty_provider(self):
+        """Empty provider is allowed (no validation)."""
+        is_valid, msg = validate_model_provider_match("gpt-4o", "")
+        assert is_valid is True
+
+    def test_none_params(self):
+        """None params are allowed."""
+        is_valid, msg = validate_model_provider_match(None, None)  # type: ignore
+        assert is_valid is True
+
+    def test_deepseek_model_with_deepseek_provider(self):
+        is_valid, msg = validate_model_provider_match("deepseek-chat", "deepseek")
+        assert is_valid is True
+
+    def test_deepseek_model_with_openai_provider(self):
+        is_valid, msg = validate_model_provider_match("deepseek-chat", "openai")
+        assert is_valid is False
+        assert "deepseek" in msg
+
+    def test_gemini_model_with_google_provider(self):
+        is_valid, msg = validate_model_provider_match("gemini-2.5-pro", "google")
+        assert is_valid is True
