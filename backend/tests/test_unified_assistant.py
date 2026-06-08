@@ -134,11 +134,16 @@ class TestUnifiedGraph:
 
     def test_build_unified_graph_returns_compiled_graph(self):
         """build_unified_graph should return a compiled graph object."""
+        from langchain_core.tools import tool
         from app.services.langchain_agent.graph import build_unified_graph
+
+        @tool
+        def dummy_tool(query: str) -> str:
+            """A dummy tool for testing."""
+            return query
+
         mock_llm = MagicMock()
         mock_llm.bind_tools.return_value = MagicMock()
-        mock_tools = [MagicMock()]
-        graph = build_unified_graph(tools=mock_tools, llm=mock_llm)
+        graph = build_unified_graph(tools=[dummy_tool], llm=mock_llm)
         assert graph is not None
-        # Compiled graph should have an ainvoke method
         assert hasattr(graph, "ainvoke")

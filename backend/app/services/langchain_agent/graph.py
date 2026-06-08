@@ -80,9 +80,13 @@ UNIFIED_SYSTEM_PROMPT = (
     "如果用户的消息不属于以上任何类别，直接用自然语言回复。\n"
     "\n"
     "注意：\n"
-    "- draft_* 工具只生成建议，不会直接写入数据库。告诉用户点击「应用写入」按钮来保存。\n"
+    "- draft_* 工具只生成建议，不会直接写入数据库。调用完成后，告知用户建议已生成，"
+    "请点击界面下方的【应用写入】按钮确认写入，不要在对话中询问用户是否确认，也不要等待用户输入确认。\n"
     "- story_qa 工具会基于项目内容进行检索，返回答案和引用来源。\n"
-    "- generate_chapter_outline 工具会生成章节大纲，用户确认后可以批量创建章节。"
+    "- generate_chapter_outline 工具会生成章节大纲，用户确认后可以批量创建章节。\n"
+    "- 对话语言使用中文，风格专业、简洁、富有创意。\n"
+    "- 如果用户只是闲聊或询问问题而不需要生成建议，直接自然回复即可，无需调用工具。\n"
+    "- 如果用户发送【确认】【写入】【应用】等字样，说明他们可能在找按钮，请提示他们点击下方【应用写入】按钮，不要重复调用工具。"
 )
 
 
@@ -98,7 +102,7 @@ def build_unified_graph(tools: list[Any], llm: Any):
 
     def should_continue(state: MessagesState):
         last_message = state["messages"][-1]
-        if hasattr(last_message, "tool_calls") and last_message.tool_calls:
+        if getattr(last_message, "tool_calls", None):
             return "tools"
         return END
 
