@@ -2,6 +2,7 @@
 
 Verifies that banned expressions, fatigue words, and power ceiling rules
 from genre profiles are correctly injected into the writer prompt.
+Also verifies style fingerprint injection into the Writer prompt.
 """
 
 from __future__ import annotations
@@ -231,3 +232,156 @@ class TestWriterPromptGenreInjection:
         )
 
         assert "禁用表达" not in prompt
+
+
+class TestWriterPromptStyleInjection:
+    """Test that style fingerprint instructions are injected into the writer prompt."""
+
+    def _make_context_bundle(self, style_profile=None, project=None):
+        return {
+            "project": project,
+            "current_chapter_tail": None,
+            "previous_chapter_tail": None,
+            "current_tail_focus": None,
+            "previous_tail_focus": None,
+            "preferred_continuation_anchor": "锚点",
+            "style_profile": style_profile,
+            "metadata": {},
+        }
+
+    def _make_plan(self):
+        return {
+            "scene_continuation_point": "",
+            "writing_goal": "",
+            "must_include": [],
+            "must_avoid": [],
+            "relevant_open_loops": [],
+            "character_constraints": [],
+            "timeline_constraints": [],
+            "style_notes": [],
+        }
+
+    def test_style_profile_injected_into_prompt(self, pipeline):
+        """Style profile should produce style constraint instructions in prompt."""
+        style_profile = {
+            "avg_sentence_length": 18.0,
+            "vocabulary_diversity": 0.45,
+            "top_opening_patterns": ["她走...(5次)", "他看...(3次)"],
+            "rhetorical_features": ["比喻(3处)"],
+        }
+        context_bundle = self._make_context_bundle(style_profile=style_profile)
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        assert "风格约束（必须遵循）" in prompt
+        assert "目标句长" in prompt
+        assert "词汇多样性" in prompt
+
+    def test_no_style_profile_no_injection(self, pipeline):
+        """When no style_profile in context_bundle, no style constraint should appear."""
+        context_bundle = self._make_context_bundle(style_profile=None)
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        # The existing style profile format should not appear either
+        assert "风格约束（必须遵循）" not in prompt
+
+    def test_empty_style_profile_no_injection(self, pipeline):
+        """When style_profile is empty dict, no style constraint should appear."""
+        context_bundle = self._make_context_bundle(style_profile={})
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        assert "风格约束（必须遵循）" not in prompt
+
+    def test_style_injection_after_genre_rules(self, pipeline):
+        """Style constraint should appear after genre rules in the prompt."""
+
+        class ProjectStub:
+            genres = ["玄幻"]
+            tropes = None
+
+        style_profile = {
+            "avg_sentence_length": 15.0,
+            "vocabulary_diversity": 0.3,
+        }
+        context_bundle = self._make_context_bundle(
+            style_profile=style_profile,
+            project=ProjectStub(),
+        )
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        # Find positions of genre rules and style constraint
+        genre_pos = prompt.find("禁用表达")
+        style_pos = prompt.find("风格约束（必须遵循）")
+        assert genre_pos >= 0, "Genre rules should be present"
+        assert style_pos >= 0, "Style constraint should be present"
+        assert style_pos > genre_pos, "Style constraint should come after genre rules"
+
+    def test_style_injection_before_user_task(self, pipeline):
+        """Style constraint should appear before user task instruction."""
+        style_profile = {
+            "avg_sentence_length": 20.0,
+            "vocabulary_diversity": 0.5,
+        }
+        context_bundle = self._make_context_bundle(style_profile=style_profile)
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        style_pos = prompt.find("风格约束（必须遵循）")
+        task_pos = prompt.find("用户任务：")
+        assert style_pos >= 0, "Style constraint should be present"
+        assert task_pos >= 0, "User task should be present"
+        assert style_pos < task_pos, "Style constraint should come before user task"
+
+    def test_dialogue_fingerprints_injected(self, pipeline):
+        """Dialogue fingerprints should be injected when present in style_profile."""
+        style_profile = {
+            "avg_sentence_length": 15.0,
+            "vocabulary_diversity": 0.5,
+            "dialogue_fingerprints": {
+                "小明": {"avg_length": 8.5, "question_ratio": 0.3, "line_count": 5},
+                "小红": {"avg_length": 6.2, "question_ratio": 0.1, "line_count": 4},
+            },
+        }
+        context_bundle = self._make_context_bundle(style_profile=style_profile)
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        assert "角色对话特征" in prompt
+        assert "小明" in prompt
+        assert "小红" in prompt
+
+    def test_no_dialogue_fingerprints_no_injection(self, pipeline):
+        """When no dialogue_fingerprints in style_profile, no dialogue text should appear."""
+        style_profile = {
+            "avg_sentence_length": 15.0,
+            "vocabulary_diversity": 0.5,
+        }
+        context_bundle = self._make_context_bundle(style_profile=style_profile)
+        prompt = pipeline._build_writer_prompt(
+            user_instruction="继续写",
+            user_text="测试文本",
+            plan=self._make_plan(),
+            context_bundle=context_bundle,
+        )
+        assert "角色对话特征" not in prompt

@@ -70,7 +70,7 @@ def analyze_text(text: str) -> dict[str, Any]:
     max_paragraph = max(paragraph_lengths) if paragraph_lengths else 0
 
     # Vocabulary diversity (character-level TTR for Chinese)
-    chars = re.sub(r"[\s\n\r，。！？、：；""''（）【】《》\d]", "", text)
+    chars = re.sub(r"[\s\n\r，。！？、：；""''（）【】《》0-9]", "", text)
     unique_chars = set(chars)
     vocabulary_diversity = round(len(unique_chars) / len(chars), 3) if chars else 0
 
@@ -126,6 +126,37 @@ def format_style_profile_for_prompt(profile: dict[str, Any]) -> str:
         parts.append(f"修辞特征：{'、'.join(rhetorical[:3])}")
 
     return "风格指纹：" + "，".join(parts)
+
+
+def format_style_for_writer_injection(profile: dict[str, Any]) -> str:
+    """Format style profile as structured instructions for the Writer prompt."""
+    if not profile:
+        return ""
+
+    parts = []
+    if avg := profile.get("avg_sentence_length"):
+        target = round(avg)
+        parts.append(f"目标句长：约{target}字（允许±{max(5, round(avg * 0.2))}字浮动）")
+
+    if div := profile.get("vocabulary_diversity"):
+        if div > 0.6:
+            parts.append("词汇多样性：高，避免重复用词")
+        elif div > 0.4:
+            parts.append("词汇多样性：中，保持当前水平")
+        else:
+            parts.append("词汇多样性：低，适当丰富表达")
+
+    if patterns := profile.get("top_opening_patterns"):
+        top3 = patterns[:3]
+        if top3:
+            parts.append("常用开头：" + "、".join(top3))
+
+    if features := profile.get("rhetorical_features"):
+        top3 = features[:3]
+        if top3:
+            parts.append("修辞特征：" + "、".join(top3))
+
+    return "；".join(parts)
 
 
 def analyze_chapters(chapter_texts: list[str]) -> dict[str, Any]:

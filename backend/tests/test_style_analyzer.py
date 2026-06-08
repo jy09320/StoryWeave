@@ -9,6 +9,7 @@ from app.services.style_analyzer_service import (
     analyze_text,
     extract_dialogue_fingerprints,
     format_dialogue_fingerprints_for_prompt,
+    format_style_for_writer_injection,
     format_style_profile_for_prompt,
 )
 
@@ -151,6 +152,107 @@ class TestFormatFunctions:
         assert "角色对话特征" in result
         assert "小明" in result
         assert "小红" in result
+
+
+class TestFormatStyleForWriterInjection:
+    """Test suite for format_style_for_writer_injection."""
+
+    def test_empty_profile(self):
+        assert format_style_for_writer_injection({}) == ""
+
+    def test_none_profile(self):
+        assert format_style_for_writer_injection(None) == ""
+
+    def test_sentence_length_instruction(self):
+        profile = {"avg_sentence_length": 20.0}
+        result = format_style_for_writer_injection(profile)
+        assert "目标句长：约20字" in result
+        # max(5, round(20 * 0.2)) = max(5, 4) = 5
+        assert "±5字浮动" in result
+
+    def test_sentence_length_short(self):
+        """Short sentence length should have minimum ±5 float."""
+        profile = {"avg_sentence_length": 10.0}
+        result = format_style_for_writer_injection(profile)
+        assert "目标句长：约10字" in result
+        assert "±5字浮动" in result
+
+    def test_vocabulary_diversity_high(self):
+        profile = {"vocabulary_diversity": 0.7}
+        result = format_style_for_writer_injection(profile)
+        assert "词汇多样性：高" in result
+        assert "避免重复用词" in result
+
+    def test_vocabulary_diversity_medium(self):
+        profile = {"vocabulary_diversity": 0.5}
+        result = format_style_for_writer_injection(profile)
+        assert "词汇多样性：中" in result
+        assert "保持当前水平" in result
+
+    def test_vocabulary_diversity_low(self):
+        profile = {"vocabulary_diversity": 0.3}
+        result = format_style_for_writer_injection(profile)
+        assert "词汇多样性：低" in result
+        assert "适当丰富表达" in result
+
+    def test_opening_patterns(self):
+        profile = {"top_opening_patterns": ["她走...(5次)", "他看...(3次)", "这时...(3次)"]}
+        result = format_style_for_writer_injection(profile)
+        assert "常用开头：" in result
+        assert "她走...(5次)" in result
+        assert "他看...(3次)" in result
+        assert "这时...(3次)" in result
+
+    def test_opening_patterns_limited_to_three(self):
+        profile = {"top_opening_patterns": ["a", "b", "c", "d", "e"]}
+        result = format_style_for_writer_injection(profile)
+        assert "a、b、c" in result
+        assert "d" not in result
+
+    def test_rhetorical_features(self):
+        profile = {"rhetorical_features": ["比喻(3处)", "反问(2处)", "夸张(2处)"]}
+        result = format_style_for_writer_injection(profile)
+        assert "修辞特征：" in result
+        assert "比喻(3处)" in result
+
+    def test_rhetorical_features_limited_to_three(self):
+        profile = {"rhetorical_features": ["比喻(3处)", "反问(2处)", "夸张(2处)", "短句节奏(5处)"]}
+        result = format_style_for_writer_injection(profile)
+        assert "短句节奏(5处)" not in result
+
+    def test_full_profile(self):
+        """Test with a complete profile matching analyze_chapters output format."""
+        profile = {
+            "avg_sentence_length": 15.3,
+            "sentence_length_stddev": 5.2,
+            "avg_paragraph_length": 120,
+            "paragraph_length_range": {"min": 40, "max": 200},
+            "vocabulary_diversity": 0.085,
+            "top_opening_patterns": ["她走...(5次)", "他看...(3次)", "这时...(3次)"],
+            "rhetorical_features": ["比喻(3处)", "反问(2处)"],
+        }
+        result = format_style_for_writer_injection(profile)
+        # Should contain all sections
+        assert "目标句长" in result
+        assert "词汇多样性：低" in result
+        assert "常用开头" in result
+        assert "修辞特征" in result
+        # Sections should be joined by ；
+        assert "；" in result
+
+    def test_sections_separated_by_chinese_semicolon(self):
+        profile = {"avg_sentence_length": 15.0, "vocabulary_diversity": 0.5}
+        result = format_style_for_writer_injection(profile)
+        parts = result.split("；")
+        assert len(parts) == 2
+
+    def test_integration_with_analyze_text(self):
+        """format_style_for_writer_injection should work with analyze_text output."""
+        profile = analyze_text(SAMPLE_TEXT)
+        result = format_style_for_writer_injection(profile)
+        # Should produce non-empty output since SAMPLE_TEXT is long enough
+        assert result
+        assert "目标句长" in result
 
 
 class TestAnalyzeChapters:
