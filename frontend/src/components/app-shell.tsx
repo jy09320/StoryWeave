@@ -1930,7 +1930,7 @@ export function AppShell() {
               >
                 {pipelineResult.continuity_report?.summary || '未发现明显连续性风险。'}
               </div>
-              {pipelineResult.revision_applied && (
+              {pipelineResult.revision_info?.revision_applied && (
                 <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700">
                   <span className="inline-block h-2 w-2 rounded-full bg-blue-500" />
                   <span>已自动修订</span>
