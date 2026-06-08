@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { Loader2, Check, FileText, Users, Globe, BookOpen } from 'lucide-react'
+import { Spinner, Check, FileText, Users, GlobeSimple, BookOpen } from '@phosphor-icons/react'
 import type { ToolCallResult, ApplyAction } from '@/types/api'
 
 interface ToolResultCardProps {
@@ -55,7 +55,7 @@ function CharacterResultCard({ result, applyAction, onApply, isApplying }: Omit<
         )}
         {applyAction && onApply && (
           <Button size="sm" onClick={() => onApply(applyAction)} disabled={isApplying}>
-            {isApplying ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+            {isApplying ? <Spinner className="size-3 animate-spin" /> : <Check className="size-3" />}
             应用写入
           </Button>
         )}
@@ -73,7 +73,7 @@ function WorldSettingResultCard({ result, applyAction, onApply, isApplying }: Om
     <Card className="mt-2">
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Globe className="size-4" />
+          <GlobeSimple className="size-4" />
           世界观分析结果
         </CardTitle>
       </CardHeader>
@@ -89,7 +89,7 @@ function WorldSettingResultCard({ result, applyAction, onApply, isApplying }: Om
         )}
         {applyAction && onApply && (
           <Button size="sm" onClick={() => onApply(applyAction)} disabled={isApplying}>
-            {isApplying ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+            {isApplying ? <Spinner className="size-3 animate-spin" /> : <Check className="size-3" />}
             应用写入
           </Button>
         )}
@@ -166,7 +166,7 @@ function ChapterOutlineResultCard({ result, applyAction, onApply, isApplying }: 
         )}
         {applyAction && onApply && (
           <Button size="sm" onClick={() => onApply(applyAction)} disabled={isApplying}>
-            {isApplying ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+            {isApplying ? <Spinner className="size-3 animate-spin" /> : <Check className="size-3" />}
             批量创建章节
           </Button>
         )}

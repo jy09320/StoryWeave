@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Send, Loader2 } from 'lucide-react'
+import { PaperPlaneRight, Spinner } from '@phosphor-icons/react'
 import { ToolResultCard } from '@/components/tool-result-card'
 import { sendUnifiedAssistantMessage, applyChapters } from '@/services/ai'
 import { applyCharacterPatch, applyWorldSettingPatch } from '@/services/project-asset-ai'
@@ -109,7 +109,7 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
           {isLoading && (
             <div className="flex justify-start">
               <div className="rounded-lg bg-muted p-3">
-                <Loader2 className="size-4 animate-spin" />
+                <Spinner className="size-4 animate-spin" />
               </div>
             </div>
           )}
@@ -125,7 +125,7 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
             disabled={isLoading}
           />
           <Button onClick={handleSend} disabled={isLoading || !input.trim()}>
-            <Send className="size-4" />
+            <PaperPlaneRight className="size-4" />
           </Button>
         </div>
       </div>
