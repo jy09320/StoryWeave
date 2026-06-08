@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from app.services.continuation_pipeline_service import ContinuationPipelineService
+from app.services.text_utils import safe_text, clip_text
 
 
 @pytest.fixture
@@ -16,48 +17,48 @@ def pipeline():
 
 
 class TestSafeText:
-    """Test _safe_text helper."""
+    """Test safe_text helper."""
 
-    def test_none(self, pipeline):
-        assert pipeline._safe_text(None) is None
+    def test_none(self):
+        assert safe_text(None) is None
 
-    def test_empty_string(self, pipeline):
-        assert pipeline._safe_text("") is None
+    def test_empty_string(self):
+        assert safe_text("") is None
 
-    def test_whitespace_only(self, pipeline):
-        assert pipeline._safe_text("   ") is None
+    def test_whitespace_only(self):
+        assert safe_text("   ") is None
 
-    def test_normal_text(self, pipeline):
-        assert pipeline._safe_text("hello") == "hello"
+    def test_normal_text(self):
+        assert safe_text("hello") == "hello"
 
-    def test_collapses_whitespace(self, pipeline):
-        assert pipeline._safe_text("hello  world") == "hello world"
+    def test_collapses_whitespace(self):
+        assert safe_text("hello  world") == "hello world"
 
-    def test_strips(self, pipeline):
-        assert pipeline._safe_text("  hello  ") == "hello"
+    def test_strips(self):
+        assert safe_text("  hello  ") == "hello"
 
-    def test_non_string(self, pipeline):
-        assert pipeline._safe_text(123) is None
-        assert pipeline._safe_text([]) is None
+    def test_non_string(self):
+        assert safe_text(123) is None
+        assert safe_text([]) is None
 
 
 class TestClipText:
-    """Test _clip_text helper."""
+    """Test clip_text helper."""
 
-    def test_none(self, pipeline):
-        assert pipeline._clip_text(None, limit=10) is None
+    def test_none(self):
+        assert clip_text(None, limit=10) is None
 
-    def test_within_limit(self, pipeline):
-        assert pipeline._clip_text("hello", limit=10) == "hello"
+    def test_within_limit(self):
+        assert clip_text("hello", limit=10) == "hello"
 
-    def test_exceeds_limit(self, pipeline):
-        result = pipeline._clip_text("hello world", limit=5)
+    def test_exceeds_limit(self):
+        result = clip_text("hello world", limit=5)
         assert result is not None
         assert len(result) <= 8  # 5 + "..."
         assert result.endswith("...")
 
-    def test_empty_after_normalize(self, pipeline):
-        assert pipeline._clip_text("   ", limit=10) is None
+    def test_empty_after_normalize(self):
+        assert clip_text("   ", limit=10) is None
 
 
 class TestStripReaderOnlyTail:

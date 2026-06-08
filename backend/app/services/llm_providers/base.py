@@ -7,9 +7,10 @@ from the package ``__init__`` to obtain a concrete instance by provider_id.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
+@runtime_checkable
 class LLMProvider(Protocol):
     """Unified interface for all LLM provider backends."""
 
