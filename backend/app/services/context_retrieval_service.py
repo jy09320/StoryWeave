@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import OrderedDict
 from collections.abc import Iterable
@@ -274,12 +275,35 @@ class ContextRetrievalService:
         graph_terms = self._build_graph_query_terms(query_terms)
         if not graph_terms:
             return []
-        evidence: list[dict[str, Any]] = []
 
+        # --- Build all 4 statements upfront ---
         entity_stmt = select(StoryEntity).where(StoryEntity.project_id == project_id)
         if current_order is not None:
             entity_stmt = entity_stmt.where(StoryEntity.last_seen_chapter_order <= current_order)
-        entity_result = await db.execute(entity_stmt)
+
+        event_stmt = select(StoryEvent).where(StoryEvent.project_id == project_id)
+        if current_order is not None:
+            event_stmt = event_stmt.where(StoryEvent.chapter_order <= current_order)
+
+        relation_stmt = select(StoryRelation).where(StoryRelation.project_id == project_id)
+        if current_order is not None:
+            relation_stmt = relation_stmt.where(StoryRelation.chapter_order <= current_order)
+
+        loop_stmt = select(StoryOpenLoop).where(StoryOpenLoop.project_id == project_id)
+        if current_order is not None:
+            loop_stmt = loop_stmt.where(StoryOpenLoop.last_seen_chapter_order <= current_order)
+
+        # --- Execute all 4 queries concurrently ---
+        entity_result, event_result, relation_result, loop_result = await asyncio.gather(
+            db.execute(entity_stmt),
+            db.execute(event_stmt),
+            db.execute(relation_stmt),
+            db.execute(loop_stmt),
+        )
+
+        # --- Score results sequentially (pure in-memory) ---
+        evidence: list[dict[str, Any]] = []
+
         for item in entity_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -305,10 +329,6 @@ class ContextRetrievalService:
                 }
             )
 
-        event_stmt = select(StoryEvent).where(StoryEvent.project_id == project_id)
-        if current_order is not None:
-            event_stmt = event_stmt.where(StoryEvent.chapter_order <= current_order)
-        event_result = await db.execute(event_stmt)
         for item in event_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -334,10 +354,6 @@ class ContextRetrievalService:
                 }
             )
 
-        relation_stmt = select(StoryRelation).where(StoryRelation.project_id == project_id)
-        if current_order is not None:
-            relation_stmt = relation_stmt.where(StoryRelation.chapter_order <= current_order)
-        relation_result = await db.execute(relation_stmt)
         for item in relation_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -363,10 +379,6 @@ class ContextRetrievalService:
                 }
             )
 
-        loop_stmt = select(StoryOpenLoop).where(StoryOpenLoop.project_id == project_id)
-        if current_order is not None:
-            loop_stmt = loop_stmt.where(StoryOpenLoop.last_seen_chapter_order <= current_order)
-        loop_result = await db.execute(loop_stmt)
         for item in loop_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
