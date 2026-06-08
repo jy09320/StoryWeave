@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookBookmark, CaretDown, CaretLeft, CaretRight, ClockClockwise, Spinner, ArrowClockwise, FloppyDisk, PaperPlaneRight, Sparkle } from '@phosphor-icons/react'
+import { BookBookmark, CaretDown, CaretLeft, ClockClockwise, Spinner, FloppyDisk, PaperPlaneRight, Sparkle } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
 import { RichTextEditor, type RichTextEditorHandle } from '@/components/editor/rich-text-editor'
@@ -33,10 +33,15 @@ import { formatDate } from '@/lib/format'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { useScrollReveal } from '@/hooks/use-scroll-reveal'
+import { EditorSidebar } from '@/components/editor/editor-sidebar'
+import { SidebarAIResult } from '@/components/editor/sidebar-ai-result'
+import { SidebarChapterMemory } from '@/components/editor/sidebar-chapter-memory'
+import { SidebarContinuityReport } from '@/components/editor/sidebar-continuity-report'
+import { SidebarPipelineTrace } from '@/components/editor/sidebar-pipeline-trace'
 import { getAIRuntimeSettings, streamGenerate } from '@/services/ai'
 import { writeToolboxInputDraft } from '@/lib/ai-toolbox-context'
 import { getChapterMemory, getProject, listChapterVersions, refreshChapterMemory, updateChapter, updateChapterMemory } from '@/services/projects'
-import type { AIGeneratePayload, Chapter, ChapterMemory, ChapterStatus, ChapterVersion, ProjectDetail } from '@/types/api'
+import type { AIGeneratePayload, AIContinuationGenerateResponse, Chapter, ChapterMemory, ChapterMemoryUpdatePayload, ChapterStatus, ChapterVersion, ProjectDetail } from '@/types/api'
 
 const CHAPTER_STATUS_OPTIONS: Array<{ label: string; value: ChapterStatus }> = [
   { label: '草稿', value: 'draft' },
@@ -338,10 +343,8 @@ export function ProjectEditorPage() {
   const [dirtyChapterIds, setDirtyChapterIds] = useState<Record<string, boolean>>({})
   const [isVersionDialogOpen, setIsVersionDialogOpen] = useState(false)
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false)
-  const [isMemoryPanelOpen, setIsMemoryPanelOpen] = useState(false)
   const [chapterMemory, setChapterMemory] = useState<ChapterMemory | null>(null)
   const [isMemoryLoading, setIsMemoryLoading] = useState(false)
-  const [memorySummaryDraft, setMemorySummaryDraft] = useState('')
   const [isCompletingChapter, setIsCompletingChapter] = useState(false)
   const [bubbleDialog, setBubbleDialog] = useState<BubbleDialogState | null>(null)
   const [aiPreview, setAIPreview] = useState<EditorAIPreviewContext | null>(() =>
@@ -353,6 +356,13 @@ export function ProjectEditorPage() {
     isGenerating: false,
     requestId: 0,
   })
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try { return localStorage.getItem('storyweave.sidebar-open') !== 'false' } catch { return true }
+  })
+  const [sidebarTab, setSidebarTab] = useState<'ai-result' | 'memory' | 'report' | 'trace'>('ai-result')
+  const [revisionMode, setRevisionMode] = useState('auto')
+  const [pipelineResult] = useState<AIContinuationGenerateResponse | null>(null)
+  const [isPipelineGenerating] = useState(false)
 
   const projectQuery = useQuery<ProjectDetail, Error>({
     queryKey: ['project', projectId],
@@ -426,12 +436,11 @@ export function ProjectEditorPage() {
 
   useEffect(() => {
     setChapterMemory(null)
-    setMemorySummaryDraft('')
     setIsMemoryLoading(false)
   }, [chapterId])
 
   useEffect(() => {
-    if (!chapterId || !isMemoryPanelOpen) {
+    if (!chapterId || sidebarTab !== 'memory') {
       return
     }
 
@@ -442,7 +451,6 @@ export function ProjectEditorPage() {
       .then((memory) => {
         if (cancelled) return
         setChapterMemory(memory)
-        setMemorySummaryDraft(memory?.summary_short ?? '')
       })
       .catch(() => {
         if (cancelled) return
@@ -456,7 +464,7 @@ export function ProjectEditorPage() {
     return () => {
       cancelled = true
     }
-  }, [chapterId, isMemoryPanelOpen])
+  }, [chapterId, sidebarTab])
 
   function clearAutosaveTimer() {
     if (autosaveTimerRef.current) {
@@ -591,18 +599,12 @@ export function ProjectEditorPage() {
     updateFormField('status', value as ChapterStatus)
   }
 
-  async function handleOpenMemoryPanel() {
-    if (!chapterId) return
-    setIsMemoryPanelOpen(true)
-  }
-
   async function handleRefreshMemory() {
     if (!chapterId) return
     setIsMemoryLoading(true)
     try {
       const memory = await refreshChapterMemory(chapterId)
       setChapterMemory(memory)
-      setMemorySummaryDraft(memory.summary_short ?? '')
       toast.success('章节记忆已重新生成')
     } catch {
       toast.error('记忆生成失败')
@@ -611,26 +613,14 @@ export function ProjectEditorPage() {
     }
   }
 
-  async function handleSaveMemory() {
-    if (!chapterId || !chapterMemory) return
+  async function handleSidebarMemoryUpdate(payload: ChapterMemoryUpdatePayload) {
+    if (!chapterId) return
     try {
-      const updated = await updateChapterMemory(chapterId, { summary_short: memorySummaryDraft || null })
+      const updated = await updateChapterMemory(chapterId, payload)
       setChapterMemory(updated)
       toast.success('章节记忆已保存')
     } catch {
       toast.error('保存失败')
-    }
-  }
-
-  async function handleDeleteMemoryItem(field: keyof ChapterMemory, index: number) {
-    if (!chapterId || !chapterMemory) return
-    const list = chapterMemory[field] as Record<string, unknown>[]
-    const updated = list.filter((_, i) => i !== index)
-    try {
-      const result = await updateChapterMemory(chapterId, { [field]: updated })
-      setChapterMemory(result)
-    } catch {
-      toast.error('删除失败')
     }
   }
 
@@ -685,6 +675,9 @@ export function ProjectEditorPage() {
       instruction: bubbleGen.instruction.trim() || BUBBLE_ACTION_META[bubbleDialog.action].defaultInstruction,
       model_provider: runtimeSettingsQuery.data?.provider ?? null,
       model_id: runtimeSettingsQuery.data?.model_id ?? null,
+      revision_mode: revisionMode as AIGeneratePayload['revision_mode'],
+      routing_profile: (() => { try { return localStorage.getItem('storyweave.routing-profile') || undefined } catch { return undefined } })(),
+      step_overrides: (() => { try { const raw = localStorage.getItem('storyweave.routing-overrides'); return raw ? JSON.parse(raw) as AIGeneratePayload['step_overrides'] : undefined } catch { return undefined } })(),
     }
 
     try {
@@ -1012,6 +1005,10 @@ ${nextText}` : nextText
     }
   }, [isStatusMenuOpen])
 
+  useEffect(() => {
+    try { localStorage.setItem('storyweave.sidebar-open', String(sidebarOpen)) } catch {}
+  }, [sidebarOpen])
+
 
   if (!projectId || !chapterId) {
     return (
@@ -1063,7 +1060,8 @@ ${nextText}` : nextText
   }
 
   return (
-    <div className="space-y-5">
+    <div>
+      <div className={cn("space-y-5 transition-[margin-right] duration-200", sidebarOpen ? "mr-[420px]" : "mr-12")}>
       <section className="space-y-5" ref={sectionRevealRef}>
         <Card className="overflow-hidden border border-border bg-background shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
           <CardHeader className="gap-5 border-b border-border bg-sidebar/80 px-6 py-5">
@@ -1204,127 +1202,6 @@ ${nextText}` : nextText
               />
             </section>
 
-            <section className="border-t border-border px-6 py-4">
-              <button
-                type="button"
-                className="flex w-full items-center justify-between text-sm font-medium text-foreground/85 hover:text-foreground"
-                onClick={handleOpenMemoryPanel}
-              >
-                <span className="flex items-center gap-2">章节记忆</span>
-                <CaretRight className={cn('size-4 transition-transform', isMemoryPanelOpen && 'rotate-90')} />
-              </button>
-
-              {isMemoryPanelOpen ? (
-                <div className="mt-4 space-y-4">
-                  {isMemoryLoading ? (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Spinner className="size-3.5 animate-spin" />
-                      正在加载...
-                    </div>
-                  ) : !chapterMemory ? (
-                    <div className="space-y-3">
-                      <p className="text-xs text-muted-foreground">暂无章节记忆。保存有内容的章节后，系统会自动提取记忆。</p>
-                      <Button variant="outline" size="sm" className="h-8 rounded-lg px-3 text-xs" onClick={handleRefreshMemory}>
-                        <ArrowClockwise className="size-3.5" />
-                        立即生成
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-muted-foreground">
-                          上次更新：{formatDate(chapterMemory.updated_at)}
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
-                          onClick={handleRefreshMemory}
-                          disabled={isMemoryLoading}
-                        >
-                          <ArrowClockwise className="size-3" />
-                          重新生成
-                        </Button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-foreground/75">摘要</label>
-                        <Textarea
-                          value={memorySummaryDraft}
-                          onChange={(e) => setMemorySummaryDraft(e.target.value)}
-                          rows={3}
-                          className="min-h-18 rounded-xl border-border bg-background text-sm text-foreground placeholder:text-muted-foreground"
-                          placeholder="章节摘要（可编辑）"
-                        />
-                      </div>
-
-                      {chapterMemory.key_events.length > 0 ? (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-foreground/75">关键事件</label>
-                          <ul className="space-y-1">
-                            {chapterMemory.key_events.map((item, index) => {
-                              const label = String((item as Record<string, unknown>).title ?? (item as Record<string, unknown>).summary ?? '')
-                              return (
-                                <li key={index} className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-foreground/80 hover:bg-accent">
-                                  <span className="min-w-0 flex-1 truncate">{label}</span>
-                                  <button type="button" className="shrink-0 text-muted-foreground hover:text-destructive" onClick={() => handleDeleteMemoryItem('key_events', index)}>×</button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </div>
-                      ) : null}
-
-                      {chapterMemory.open_loops.length > 0 ? (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-foreground/75">未解悬念</label>
-                          <ul className="space-y-1">
-                            {chapterMemory.open_loops.map((item, index) => {
-                              const label = String((item as Record<string, unknown>).label ?? (item as Record<string, unknown>).description ?? '')
-                              return (
-                                <li key={index} className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-foreground/80 hover:bg-accent">
-                                  <span className="min-w-0 flex-1">{label}</span>
-                                  <button type="button" className="shrink-0 text-muted-foreground hover:text-destructive" onClick={() => handleDeleteMemoryItem('open_loops', index)}>×</button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </div>
-                      ) : null}
-
-                      {chapterMemory.character_state_changes.length > 0 ? (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-foreground/75">角色变化</label>
-                          <ul className="space-y-1">
-                            {chapterMemory.character_state_changes.map((item, index) => {
-                              const name = String((item as Record<string, unknown>).character_id_or_name ?? '')
-                              const after = String((item as Record<string, unknown>).after ?? '')
-                              const label = name && after ? `${name}：${after}` : name || after
-                              return (
-                                <li key={index} className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-foreground/80 hover:bg-accent">
-                                  <span className="min-w-0 flex-1">{label}</span>
-                                  <button type="button" className="shrink-0 text-muted-foreground hover:text-destructive" onClick={() => handleDeleteMemoryItem('character_state_changes', index)}>×</button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </div>
-                      ) : null}
-
-                      <div className="flex justify-end">
-                        <Button
-                          size="sm"
-                          className="h-8 rounded-lg px-3 text-xs"
-                          onClick={handleSaveMemory}
-                        >
-                          保存记忆
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </section>
           </CardContent>
           <CardFooter className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background/88 px-6 py-4">
             <div className="text-xs text-muted-foreground">
@@ -1342,6 +1219,69 @@ ${nextText}` : nextText
         </Card>
 
       </section>
+      </div>
+
+      <div className="fixed right-0 top-0 bottom-0 z-30">
+        <EditorSidebar
+          isOpen={sidebarOpen}
+          onToggle={() => setSidebarOpen(prev => !prev)}
+          activeTab={sidebarTab}
+          onTabChange={setSidebarTab}
+        >
+          {sidebarTab === 'ai-result' && (
+            <SidebarAIResult
+              result={pipelineResult?.final_content ?? bubbleGen.result}
+              revisionMode={revisionMode}
+              onRevisionModeChange={setRevisionMode}
+              aigcResult={pipelineResult?.aigc_detection ?? undefined}
+              revisionInfo={pipelineResult?.revision_info ?? undefined}
+              isGenerating={isPipelineGenerating || bubbleGen.isGenerating}
+              trace={pipelineResult?.trace ?? []}
+              onInsert={() => {
+                if (!chapter?.id || !pipelineResult?.final_content) return
+                const text = pipelineResult.final_content.trim()
+                if (!text) return
+                const current = drafts[chapter.id] ?? buildEditorForm(chapter)
+                const nextPlainText = current.plainText.trim()
+                  ? `${current.plainText.trimEnd()}\n\n${text}`
+                  : text
+                const next = { ...current, contentHtml: plainTextToHtml(nextPlainText), plainText: nextPlainText }
+                setDrafts(prev => ({ ...prev, [chapter.id]: next }))
+                setDirtyChapterIds(prev => ({ ...prev, [chapter.id]: true }))
+                scheduleAutosave(chapter.id, next)
+                toast.success('已插入正文')
+              }}
+              onReplace={() => {
+                if (!chapter?.id || !pipelineResult?.final_content) return
+                const applied = editorRef.current?.applyGeneratedText({
+                  text: pipelineResult.final_content.trim(),
+                  mode: 'replace-selection',
+                })
+                if (!applied) {
+                  toast.error('选区已失效，请重新选择文字后再试')
+                } else {
+                  toast.success('已替换选区内容')
+                }
+              }}
+            />
+          )}
+          {sidebarTab === 'memory' && (
+            <SidebarChapterMemory
+              chapterId={chapterId}
+              memory={chapterMemory}
+              onRefresh={handleRefreshMemory}
+              onUpdate={handleSidebarMemoryUpdate}
+              isLoading={isMemoryLoading}
+            />
+          )}
+          {sidebarTab === 'report' && (
+            <SidebarContinuityReport report={pipelineResult?.continuity_report ?? null} />
+          )}
+          {sidebarTab === 'trace' && (
+            <SidebarPipelineTrace trace={pipelineResult?.trace ?? []} />
+          )}
+        </EditorSidebar>
+      </div>
 
       <Sheet open={isVersionDialogOpen} onOpenChange={setIsVersionDialogOpen}>
         <SheetContent side="right" className="border border-border bg-popover text-popover-foreground">
