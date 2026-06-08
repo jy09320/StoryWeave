@@ -5,6 +5,8 @@ These tests exercise the rule-based checks directly without database or LLM.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
 from app.services.continuity_checker_service import ContinuityCheckerService
@@ -220,3 +222,131 @@ class TestSeverityComputation:
         ]
         severity = checker._compute_severity(empty_report)
         assert severity in ("medium", "high")
+
+
+class TestEarlyExit:
+    """Test that check() skips the LLM call when rule-based severity is high."""
+
+    @pytest.mark.asyncio
+    async def test_skips_llm_when_severity_critical(self, checker):
+        """When _build_rule_based_report returns severity='high', the LLM should NOT be called."""
+        critical_report = {
+            "severity": "high",
+            "summary": "发现一些需要人工确认的连续性风险。",
+            "timeline_conflicts": [
+                {"issue": "承接可能偏弱", "reason": "", "evidence": "", "suggestion": ""},
+                {"issue": "开头重复了承接点原句", "reason": "", "evidence": "", "suggestion": ""},
+            ],
+            "character_conflicts": [],
+            "world_rule_conflicts": [],
+            "knowledge_boundary_conflicts": [],
+            "open_loop_misalignment": [],
+            "style_violations": [],
+            "ai_tell_issues": [],
+            "evidence": [],
+            "check_status": "completed",
+        }
+
+        with patch.object(
+            checker, "_build_rule_based_report", return_value=critical_report
+        ) as mock_rule, patch(
+            "app.services.continuity_checker_service.ai_service.generate_plain_text",
+            new_callable=AsyncMock,
+        ) as mock_llm:
+            result = await checker.check(
+                AsyncMock(),
+                request={},
+                plan={},
+                context_bundle={},
+                draft_content="测试正文",
+            )
+
+        # LLM should NOT have been called
+        mock_llm.assert_not_called()
+        # Rule-based report was called
+        mock_rule.assert_called_once()
+        # Result should have completed status and a score
+        assert result["check_status"] == "completed"
+        assert "overall_score" in result
+        assert result["severity"] == "high"
+
+    @pytest.mark.asyncio
+    async def test_calls_llm_when_severity_not_critical(self, checker):
+        """When _build_rule_based_report returns severity='low', the LLM SHOULD be called."""
+        low_report = {
+            "severity": "low",
+            "summary": "未发现明显的规则级连续性冲突。",
+            "timeline_conflicts": [],
+            "character_conflicts": [],
+            "world_rule_conflicts": [],
+            "knowledge_boundary_conflicts": [],
+            "open_loop_misalignment": [],
+            "style_violations": [],
+            "ai_tell_issues": [],
+            "evidence": [],
+            "check_status": "completed",
+        }
+        llm_response = '{"severity": "low", "summary": "未发现问题", "timeline_conflicts": [], "character_conflicts": [], "world_rule_conflicts": [], "knowledge_boundary_conflicts": [], "open_loop_misalignment": []}'
+
+        with patch.object(
+            checker, "_build_rule_based_report", return_value=low_report
+        ) as mock_rule, patch(
+            "app.services.continuity_checker_service.ai_service.generate_plain_text",
+            new_callable=AsyncMock,
+            return_value=llm_response,
+        ) as mock_llm:
+            result = await checker.check(
+                AsyncMock(),
+                request={},
+                plan={},
+                context_bundle={},
+                draft_content="测试正文",
+            )
+
+        # LLM SHOULD have been called
+        mock_llm.assert_called_once()
+        mock_rule.assert_called_once()
+        assert result["check_status"] == "completed"
+        assert "overall_score" in result
+
+    @pytest.mark.asyncio
+    async def test_skips_llm_when_severity_critical_with_medium_issues(self, checker):
+        """Even with mixed issues, high severity from rules should skip LLM."""
+        critical_report = {
+            "severity": "high",
+            "summary": "发现连续性风险。",
+            "timeline_conflicts": [],
+            "character_conflicts": [],
+            "world_rule_conflicts": [
+                {"issue": "规则冲突", "reason": "", "evidence": "", "suggestion": ""},
+            ],
+            "knowledge_boundary_conflicts": [
+                {"issue": "知识边界", "reason": "", "evidence": "", "suggestion": ""},
+                {"issue": "知识边界2", "reason": "", "evidence": "", "suggestion": ""},
+            ],
+            "open_loop_misalignment": [],
+            "style_violations": [
+                {"issue": "风格", "reason": "", "evidence": "", "suggestion": ""},
+            ],
+            "ai_tell_issues": [],
+            "evidence": [],
+            "check_status": "completed",
+        }
+
+        with patch.object(
+            checker, "_build_rule_based_report", return_value=critical_report
+        ), patch(
+            "app.services.continuity_checker_service.ai_service.generate_plain_text",
+            new_callable=AsyncMock,
+        ) as mock_llm:
+            result = await checker.check(
+                AsyncMock(),
+                request={},
+                plan={},
+                context_bundle={},
+                draft_content="测试正文",
+            )
+
+        mock_llm.assert_not_called()
+        assert result["check_status"] == "completed"
+        assert result["overall_score"] < 100  # Should have deductions

@@ -59,6 +59,13 @@ class ContinuityCheckerService:
             draft_content=draft_content,
         )
 
+        # Early exit: skip LLM if rules already found critical issues
+        if base_report.get("severity") in ("high", "critical"):
+            logger.info("Checker: critical issues found by rules, skipping LLM check")
+            base_report["check_status"] = "completed"
+            base_report["overall_score"] = self._compute_score(base_report)
+            return base_report
+
         prompt = self._build_checker_prompt(
             request=request,
             plan=plan,
