@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams, useOutletContext } from 'react-router-dom'
 import { BookBookmark, CaretDown, CaretLeft, ClockClockwise, Spinner, FloppyDisk, PaperPlaneRight, Sparkle } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
@@ -360,6 +360,14 @@ export function ProjectEditorPage() {
     try { return localStorage.getItem('storyweave.sidebar-open') !== 'false' } catch { return true }
   })
   const [sidebarTab, setSidebarTab] = useState<'ai-result' | 'memory' | 'report' | 'trace'>('ai-result')
+
+  // Auto-collapse editor sidebar when AI panel is open to avoid squeeze
+  const { isAIPanelOpen } = useOutletContext<{ isAIPanelOpen: boolean }>()
+  useEffect(() => {
+    if (isAIPanelOpen && sidebarOpen) {
+      setSidebarOpen(false)
+    }
+  }, [isAIPanelOpen]) // eslint-disable-line react-hooks/exhaustive-deps
   const [revisionMode, setRevisionMode] = useState('auto')
   const [pipelineResult] = useState<AIContinuationGenerateResponse | null>(null)
   const [isPipelineGenerating] = useState(false)
@@ -1061,7 +1069,7 @@ ${nextText}` : nextText
 
   return (
     <div>
-      <div className={cn("space-y-5 transition-[margin-right] duration-200", sidebarOpen ? "mr-[420px]" : "mr-12")}>
+      <div className={cn("space-y-5 transition-[margin-right] duration-200", isAIPanelOpen ? "mr-0" : sidebarOpen ? "mr-[420px]" : "mr-12")}>
       <section className="space-y-5" ref={sectionRevealRef}>
         <Card className="overflow-hidden border border-border bg-background shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
           <CardHeader className="gap-5 border-b border-border bg-sidebar/80 px-6 py-5">
@@ -1221,6 +1229,7 @@ ${nextText}` : nextText
       </section>
       </div>
 
+      {!isAIPanelOpen && (
       <div className="fixed right-0 top-0 bottom-0 z-30">
         <EditorSidebar
           isOpen={sidebarOpen}
@@ -1282,6 +1291,7 @@ ${nextText}` : nextText
           )}
         </EditorSidebar>
       </div>
+      )}
 
       <Sheet open={isVersionDialogOpen} onOpenChange={setIsVersionDialogOpen}>
         <SheetContent side="right" className="border border-border bg-popover text-popover-foreground">

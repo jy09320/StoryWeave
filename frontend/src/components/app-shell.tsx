@@ -2613,7 +2613,7 @@ export function AppShell() {
                 : 'overflow-y-auto px-4 py-5 md:px-5',
             )}
           >
-            <Outlet />
+            <Outlet context={{ isAIPanelOpen }} />
           </main>
         </div>
 
