@@ -110,3 +110,5 @@ class TestChapterOutlineTool:
             result = await outline_tool.ainvoke({"topic": "测试"})
             parsed = json.loads(result)
             assert "chapters" in parsed
+            assert parsed["chapters"] == []
+            assert len(parsed.get("notes", [])) > 0

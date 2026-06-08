@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import tool
@@ -174,10 +175,12 @@ def make_unified_tools(*, db: "AsyncSession", project: "Project") -> list[Any]:
         try:
             parsed = json.loads(result)
         except json.JSONDecodeError:
-            import re
             match = re.search(r'\{[\s\S]*\}', result)
             if match:
-                parsed = json.loads(match.group())
+                try:
+                    parsed = json.loads(match.group())
+                except json.JSONDecodeError:
+                    parsed = {"chapters": [], "notes": ["无法解析大纲结果"]}
             else:
                 parsed = {"chapters": [], "notes": ["无法解析大纲结果"]}
 
