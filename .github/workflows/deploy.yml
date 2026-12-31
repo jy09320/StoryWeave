@@ -19,6 +19,8 @@ jobs:
           node-version: 22
       - name: Build frontend
         working-directory: frontend
+        env:
+        VITE_API_BASE_URL: /api
         run: |
           npm install --no-audit --no-fund
           npm run build
