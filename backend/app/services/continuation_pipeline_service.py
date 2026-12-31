@@ -588,7 +588,7 @@ class ContinuationPipelineService:
         if reading := loaded_context.get("reading"):
             return {
                 "reading_prompt": request["reading_prompt"],
-                "reading_fact_ids": [f.id for f in model_facts(reading)],
+                "reading_fact_ids": [fid for f in model_facts(reading) for fid in f.fact_ids],
                 "current_chapter_tail": reading.tail,
                 "preferred_continuation_anchor": reading.tail[-180:],
                 "token_budget_report": {"estimated_tokens": len(request["reading_prompt"])},

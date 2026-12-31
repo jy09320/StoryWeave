@@ -35,7 +35,12 @@ class ReadingFact(BaseModel):
     value: str
     knowers: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)
+    supporting_fact_ids: list[str] = Field(default_factory=list)
     locked: bool = False
+
+    @property
+    def fact_ids(self) -> list[str]:
+        return [self.id, *self.supporting_fact_ids]
 
 
 class ReadingContext(BaseModel):

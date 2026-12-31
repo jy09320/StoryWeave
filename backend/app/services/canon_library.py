@@ -95,6 +95,7 @@ _GOAL_START = re.compile(r"(?:^|[,，])\s*(?=(?P<prefix>先|以后|将来|最后
 def parse_wish(data: StartStory) -> list[ProjectRule]:
     """Use exact local names until source entities can be resolved without guessing."""
     rules = []
+    goals = []
 
     def add(subject: str, field: str, value: str, locked: bool = False):
         rules.append(ProjectRule(subject_id=subject, field=field, value=value,
@@ -137,7 +138,11 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
             elif clause.strip():
                 add("story", "pending", clause.strip())
         if goal:
-            add("story", "future_goal", goal)
+            goals.append(goal)
+    if goals:
+        # Each goal comes from one line. Keep the sequence together so the
+        # order does not depend on generated IDs or database insert timing.
+        add("story", "future_goal", "\n".join(goals))
     if not rules:
         add("story", "pending", data.wish)
     return rules

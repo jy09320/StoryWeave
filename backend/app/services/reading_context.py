@@ -105,7 +105,22 @@ def _filter_evidence(ctx, rows, cutoff):
 
 def _merge_rules(ctx, subjects, canon, local, rules, section):
     imports = {(f.subject_id, f.field, f.value): f for f in local.values()}
-    facts = {(f.subject_id, f.field): f for f in canon.values()}
+    # Group only after interval and revocation checks. An assertion may
+    # have multiple independent witnesses, each backed by a distinct fact.
+    grouped = defaultdict(list)
+    for fact in canon.values():
+        grouped[fact.subject_id, fact.field].append(fact)
+    facts = {}
+    for key, group in grouped.items():
+        primary = group[0]
+        if any(f.value != primary.value for f in group):
+            ctx.excluded_reasons.update({f.id: "conflict" for f in group})
+            continue
+        for supporting in group[1:]:
+            primary.supporting_fact_ids.append(supporting.id)
+            primary.evidence_ids.extend(supporting.evidence_ids)
+            primary.knowers.extend(supporting.knowers)
+        facts[key] = primary
     # Unlocked project imports precede locked wishes. Never carry over a
     # superseded fact's knowers: they learned the original outcome only.
     for rule in rules:
@@ -113,7 +128,7 @@ def _merge_rules(ctx, subjects, canon, local, rules, section):
             ctx.excluded_reasons[rule.id] = "pending"
             continue
         if rule.field == "future_goal":
-            ctx.constraints.append(rule.value)
+            ctx.constraints.extend(rule.value.split("\n"))
             continue
         if rule.valid_from > section:
             ctx.excluded_reasons[rule.id] = "future"
@@ -138,7 +153,7 @@ def _merge_rules(ctx, subjects, canon, local, rules, section):
             old.locked |= rule.locked
             continue
         if old:
-            ctx.excluded_reasons[old.id] = "overridden"
+            ctx.excluded_reasons.update(dict.fromkeys(old.fact_ids, "overridden"))
         facts[key, rule.field] = item
     return facts
 
@@ -170,7 +185,10 @@ def _knowledge(ctx, facts, subjects, texts):
             if actor not in fact.knowers:
                 fact.knowers.append(actor)
             belief = facts.get((actor, "initial_belief"))
-            if belief and (fact.name in belief.value or re.fullmatch(r"[他她](?:已|已经)?(?:遇难|死了?|失踪|幸存)", belief.value)):
+            if not belief:
+                continue
+            target = re.fullmatch(r"([\w·]{1,26}?)(?:已|已经)?(?:遇难|死了?|失踪|幸存|活下来)", belief.value)
+            if target and (target[1] in {"他", "她"} or identify(target[1]) == subject):
                 ctx.excluded_reasons[belief.id] = "superseded"
                 del facts[actor, "initial_belief"]
 
@@ -197,11 +215,11 @@ def _budget(ctx, facts):
     for fact in sorted(facts.values(), key=rank):
         cost = len(fact.model_dump_json())
         if cost > remaining - anchor_chars and not fact.locked:
-            ctx.excluded_reasons[fact.id] = "budget"
+            ctx.excluded_reasons.update(dict.fromkeys(fact.fact_ids, "budget"))
             continue
         remaining -= cost
         ctx.facts.append(fact)
-        ctx.fact_ids.append(fact.id)
+        ctx.fact_ids.extend(fact.fact_ids)
         ctx.evidence_ids.extend(fact.evidence_ids)
         if fact.field != "initial_belief":
             key = fact.subject_id if fact.field == "fate" else f"{fact.subject_id}.{fact.field}"

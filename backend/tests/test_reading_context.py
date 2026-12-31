@@ -125,8 +125,11 @@ async def test_survivor_is_unknown_and_future_is_hidden(client, db, stories, acc
     from app.schemas.reading import StoryPoint
     from app.services.reading_context import resolve_context
 
-    before = StoryPoint(**params(first, cursor=len(PREFIX), pov_id="novel:sister"))
+    before = StoryPoint(**params(first, cursor=len(PREFIX)))
     a = await resolve_context(db, accounts[0].id, before)
+    direct_facts = json.loads(messages[0][1]["content"].splitlines()[-1])["依据"]
+    assert [fact["id"] for fact in direct_facts] == a.fact_ids
+    assert [eid for fact in direct_facts for eid in fact["evidence_ids"]] == a.evidence_ids
     b = await resolve_context(db, accounts[0].id, StoryPoint(**params(second)))
     assert a.world["novel:keeper"] == "幸存"
     assert b.world["novel:keeper"] == "遇难"
@@ -258,7 +261,6 @@ async def test_applied_imports_and_earlier_chapters(client, db, accounts, storie
     assert "慢声细语" not in str(ctx.world) and "幸存" not in str(ctx.dialogue["novel:sister"])
 
 
-
 async def test_pov_does_not_learn_from_other_characters_or_rejected_text(client, db, stories, messages):
     first, _, _ = stories
     chapter = await db.get(Chapter, first["chapter_id"])
@@ -291,7 +293,12 @@ async def test_zero_progress_does_not_disclose_undated_plot_or_overwrite_rules(d
     assert "幕后主使" not in str(ctx.world) and "遇难" not in str(ctx.world)
     assert ctx.world["novel:keeper"] == "幸存"
     assert "阿青遇难" in str(ctx.dialogue["novel:sister"])
-
+    chapter = await db.get(Chapter, ctx.point.chapter_id)
+    chapter.plain_text = chapter.content = LETTER
+    await db.commit()
+    learned = await resolve_context(db, accounts[0].id, StoryPoint(**params(resp.json())))
+    assert "幸存" in learned.dialogue["novel:sister"]
+    assert "阿青遇难" not in learned.dialogue["novel:sister"]
 
 
 @pytest.mark.parametrize("messages", ["revise"], indirect=True)
@@ -305,3 +312,62 @@ async def test_reviser_and_recheck_share_visible_citations(client, stories, mess
     for call in messages:
         assert voice.id in str(call) and "幸存" in str(call)
         assert_clean(str(call))
+
+
+@pytest.mark.parametrize("withdraw", [0, 1])
+async def test_same_fate_preserves_each_witness_until_source_revoked(client, db, accounts, stories, withdraw):
+    from app.schemas.reading import StoryPoint
+    from app.services.reading_context import resolve_context
+
+    _, second, (death, _, _, _) = stories
+    owner = accounts[0].id
+    hit = SourceHit(**passage(version="2"), knowers=["novel:messenger"], valid_until=5)
+    preview, = await ingest_hits(db, owner, second["revision_id"], [hit])
+    await db.commit()
+    other, = preview.evidence
+    assert other.fact_id != death.fact_id
+    rev = preview.candidate_revision_id
+    assert (await client.post(f"canon/revisions/{rev}/confirm")).status_code == 200
+    assert (await client.post(f"canon/stories/{second['project_id']}/switch",
+                              json=dict(revision_id=rev, expected_version=0))).status_code == 200
+    point = StoryPoint(**params(second))
+    ctx = await resolve_context(db, owner, point)
+    assert ctx.world["novel:keeper"] == "遇难"
+    assert "遇难" in ctx.dialogue.get("novel:sister", [])
+    assert "遇难" in ctx.dialogue.get("novel:messenger", [])
+    assert {death.fact_id, other.fact_id} <= set(ctx.fact_ids)
+    assert {death.id, other.id} <= set(ctx.evidence_ids)
+
+    removed, kept = ((death, other), (other, death))[withdraw]
+    assert (await client.post(f"canon/sources/{removed.source_id}/revoke")).status_code == 200
+    ctx = await resolve_context(db, owner, point)
+    assert ctx.world["novel:keeper"] == "遇难"
+    assert "遇难" in ctx.dialogue[kept.knowers[0]]
+    assert "遇难" not in ctx.dialogue.get(removed.knowers[0], [])
+    assert kept.fact_id in ctx.fact_ids and removed.fact_id not in ctx.fact_ids
+    assert kept.id in ctx.evidence_ids and removed.id not in ctx.evidence_ids
+
+
+async def test_separate_goals_preserve_wish_order_independent_of_generated_ids(db, client, accounts):
+    from sqlalchemy import event
+
+    from app.models.canon import ProjectRule
+    from app.schemas.reading import StoryPoint
+    from app.services.reading_context import resolve_context
+
+    # Force two goals created in one clock tick to receive reverse-sorted suffixes.
+    ids = iter(["0" * 25 + "2", "0" * 25 + "1"])
+
+    def reverse_order(mapper, connection, rule):
+        if rule.field == "future_goal":
+            rule.id = next(ids)
+
+    event.listen(ProjectRule, "before_insert", reverse_order)
+    try:
+        resp = await client.post("canon/stories", json=dict(title="海灯纪", edition="小说版", request_id="ordered",
+                                                             wish="先查清谁是熄灯人。最后让兄妹重逢。"))
+    finally:
+        event.remove(ProjectRule, "before_insert", reverse_order)
+    assert resp.status_code == 200
+    ctx = await resolve_context(db, accounts[0].id, StoryPoint(**params(resp.json())))
+    assert ctx.constraints == ["先查清谁是熄灯人", "最后让兄妹重逢"]
