@@ -16,8 +16,13 @@ from app.models.project import (
     WorldSetting,
 )
 from app.models.user import User
+from app.models.canon import CanonLibrary, CanonRevision, ProjectBinding, ProjectRule
 
 __all__ = [
+    "CanonLibrary",
+    "CanonRevision",
+    "ProjectBinding",
+    "ProjectRule",
     "Project",
     "Chapter",
     "ChapterMemory",

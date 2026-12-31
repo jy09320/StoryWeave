@@ -1,10 +1,14 @@
 import ulid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Float, JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.models.canon import ProjectBinding
 
 
 def generate_ulid() -> str:
@@ -30,6 +34,7 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
+    binding: Mapped["ProjectBinding | None"] = relationship(viewonly=True, uselist=False, lazy="selectin")
     chapters: Mapped[list["Chapter"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="Chapter.order_index")
     project_characters: Mapped[list["ProjectCharacter"]] = relationship(
         back_populates="project",

@@ -1,0 +1,18 @@
+{
+  "title": "海灯纪",
+  "canon_cutoff": 3,
+  "entities": {"keeper": "守塔人", "sister": "妹妹", "extinguisher": "熄灯人"},
+  "editions": {
+    "小说版": [
+      {"section": 3, "subject_id": "keeper", "field": "fate", "value": "遇难", "text": "潮水淹没灯塔，守塔人遇难。妹妹只收到一封报丧信。"},
+      {"section": 9, "subject_id": "extinguisher", "field": "identity", "value": "渡船人", "text": "那枚铜扣揭开了真相，熄灯人就是渡船人。"}
+    ],
+    "动画版": [
+      {"section": 3, "subject_id": "keeper", "field": "fate", "value": "失踪", "text": "潮水退去后，守塔人失踪了。"}
+    ]
+  },
+  "stories": {
+    "A": {"divergence_at": 3, "wish": "让守塔人幸存，妹妹仍以为他遇难。先查清谁是熄灯人，再让兄妹重逢。"},
+    "B": {"wish": "保留守塔人遇难的结局。"}
+  }
+}
