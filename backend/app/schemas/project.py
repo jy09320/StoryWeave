@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from app.schemas.common import ORMResponseModel
 
@@ -255,6 +255,7 @@ class ProjectDraftSnapshot(BaseModel):
 
 
 class ChapterCreate(BaseModel):
+    expected_version: int | None = None
     project_id: str = Field(min_length=26, max_length=26)
     title: str = Field(min_length=1, max_length=200)
     order_index: int = Field(default=0, ge=0)
@@ -272,11 +273,14 @@ class ChapterCreate(BaseModel):
 
     @field_validator("content", "plain_text", "notes", mode="before")
     @classmethod
-    def normalize_chapter_optional_fields(cls, value: str | None) -> str | None:
+    def normalize_chapter_optional_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if info.data.get("expected_version") is not None and info.field_name in {"content", "plain_text"}:
+            return value
         return normalize_optional_text(value)
 
 
 class ChapterUpdate(BaseModel):
+    expected_version: int | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
     order_index: int | None = Field(default=None, ge=0)
     content: str | None = None
@@ -299,7 +303,9 @@ class ChapterUpdate(BaseModel):
 
     @field_validator("content", "plain_text", "summary", "notes", mode="before")
     @classmethod
-    def normalize_chapter_update_fields(cls, value: str | None) -> str | None:
+    def normalize_chapter_update_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if info.data.get("expected_version") is not None and info.field_name in {"content", "plain_text"}:
+            return value
         return normalize_optional_text(value)
 
     @field_validator("status")
@@ -537,6 +543,8 @@ class ProjectImportRequest(BaseModel):
 
 
 class ChapterResponse(ORMResponseModel):
+    state_version: int | None = None
+    revision_id: str | None = None
     id: str
     project_id: str
     title: str
@@ -562,6 +570,7 @@ class ChapterVersionResponse(ORMResponseModel):
 
 
 class ChapterMemoryResponse(ORMResponseModel):
+    state_version: int | None = None
     id: str
     chapter_id: str
     summary_short: str | None
@@ -578,6 +587,7 @@ class ChapterMemoryResponse(ORMResponseModel):
 
 
 class ChapterMemoryUpdate(BaseModel):
+    expected_version: int | None = None
     summary_short: str | None = None
     summary_long: str | None = None
     key_events: list[dict] | None = None
@@ -666,6 +676,7 @@ class ProjectResponse(ORMResponseModel):
     updated_at: datetime
 
 class ProjectDetailResponse(ProjectResponse):
+    state_version: int | None = None
     chapters: list[ChapterResponse]
     project_characters: list[ProjectCharacterResponse] = []
     world_setting: WorldSettingResponse | None = None

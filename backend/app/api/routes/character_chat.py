@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.project import Character, CharacterChatSession, Chapter, ChapterMemory, ProjectCharacter, ProjectStoryMemory, StoryRelation
+from app.models.project import Character, CharacterChatSession, Chapter, ChapterMemory, Project, ProjectStoryMemory, StoryRelation
 from app.models.user import User
 from app.schemas.project import (
     CharacterChatRequest,
@@ -77,6 +77,8 @@ async def create_character_chat_session(
     if not character:
         raise HTTPException(status_code=404, detail="Character not found")
 
+    if data.project_id is not None:
+        await _chat_project(db, current_user.id, data.project_id)
     title = data.title or f"与 {character.name} 的对话"
     session = CharacterChatSession(
         owner_id=current_user.id,
@@ -175,6 +177,8 @@ async def send_character_chat_message(
         raise HTTPException(status_code=404, detail="Character not found")
 
     # Gather project drama context (optional)
+    if session.project_id and data.project_id and session.project_id != data.project_id:
+        raise HTTPException(404, "Project not found")
     project_id = data.project_id or session.project_id
     drama_context = await _load_drama_context(db, character=character, project_id=project_id)
 
@@ -308,6 +312,13 @@ def _build_character_system_prompt(character: "Character", drama_context: dict |
 # Helper: load drama context from project
 # ---------------------------------------------------------------------------
 
+async def _chat_project(db, owner_id, project_id):
+    project = await db.scalar(select(Project).where(Project.id == project_id, Project.owner_id == owner_id))
+    if not project:
+        raise HTTPException(404, "Project not found")
+    return project
+
+
 async def _load_drama_context(
     db: AsyncSession,
     *,
@@ -317,14 +328,8 @@ async def _load_drama_context(
     if not project_id:
         return None
 
-    from app.models.project import Project
-    from sqlalchemy.orm import selectinload
-
-    project_result = await db.execute(
-        select(Project).where(Project.id == project_id)
-    )
-    project = project_result.scalar_one_or_none()
-    if not project:
+    project = await _chat_project(db, character.owner_id, project_id)
+    if project.binding:
         return None
 
     context: dict = {"project_title": project.title}

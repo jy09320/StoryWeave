@@ -33,6 +33,7 @@ from app.schemas.project_asset_ai import (
 )
 from app.services.canon_ingest import ingest, ingest_upload
 from app.services.canon_sources import decode_upload
+from app.services.story_revisions import lock_story, register_empty_chapters
 from app.services.langchain_agent.orchestrator import agent_orchestrator
 
 router = APIRouter()
@@ -595,6 +596,7 @@ async def unified_assistant_chat(
 async def apply_chapters(
     project_id: str,
     req: ApplyChaptersRequest,
+    expected_version: int | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -604,6 +606,20 @@ async def apply_chapters(
         raise HTTPException(status_code=404, detail="Project not found")
 
     from app.models.project import Chapter
+    binding = await lock_story(db, current_user.id, project_id, expected_version) if project.binding else None
+    if binding:
+        max_order = await db.scalar(select(Chapter.order_index).filter_by(project_id=project_id)
+                                    .order_by(Chapter.order_index.desc()).limit(1)) or 0
+        chapters = [Chapter(project_id=project_id, title=item.title, order_index=max_order + i, content="")
+                    for i, item in enumerate(req.chapters, 1)]
+        db.add_all(chapters)
+        await db.flush()
+        revision_ids = await register_empty_chapters(db, current_user.id, binding, chapters)
+        await db.commit()
+        return ApplyChaptersResponse(created_chapters=[
+            dict(id=c.id, title=c.title, state_version=binding.state_version, revision_id=revision_id)
+            for c, revision_id in zip(chapters, revision_ids)
+        ])
     created = []
     errors = []
 

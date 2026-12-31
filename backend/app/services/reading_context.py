@@ -6,13 +6,14 @@ import re
 from collections import defaultdict
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.canon import (
     CanonEntity, CanonEvidence, CanonFact, CanonLibrary, CanonRevision, CanonSource, ProjectBinding, ProjectRule,
 )
 from app.models.project import Chapter, Project
+from app.models.reading import StoryHead, StoryRevision
 from app.schemas.reading import ContextStamp, ReadingContext, ReadingFact, StoryPoint
 from app.services.canon_ingest import lineage
 from app.services.canon_refresh import source_epoch
@@ -231,16 +232,36 @@ def _budget(ctx, facts):
         ctx.excluded_reasons[ctx.point.chapter_id] = "budget"
 
 
+def active_chapters(project_id):
+    """Use immutable bodies once the first edit has established a head."""
+    def active(field):
+        return case((StoryHead.revision_id.is_(None), getattr(Chapter, field)),
+                    else_=getattr(StoryRevision, field)).label(field)
+
+    return (select(Chapter.id, Chapter.project_id, Chapter.order_index, StoryHead.revision_id,
+                   active("content"), active("plain_text"), active("status"))
+            .outerjoin_from(Chapter, StoryHead, StoryHead.chapter_id == Chapter.id)
+            .outerjoin(StoryRevision, (StoryRevision.id == StoryHead.revision_id)
+                       & (StoryRevision.project_id == Chapter.project_id) & (StoryRevision.chapter_id == Chapter.id))
+            .where(Chapter.project_id == project_id).subquery())
+
+
+ACCEPTED = ("done", "accepted", "completed", "published")
+
+
 async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) -> ReadingContext:
+    chapters = active_chapters(point.project_id)
+    active = chapters.c
     row = (await db.execute(
         select(ProjectBinding.revision_id, ProjectBinding.state_version, ProjectBinding.canon_cutoff,
                ProjectBinding.divergence_at, CanonLibrary.id.label("library_id"), CanonLibrary.title,
-               CanonLibrary.edition, CanonRevision.status, Chapter.content, Chapter.plain_text, Chapter.order_index)
+               CanonLibrary.edition, CanonRevision.status, active.content, active.plain_text, active.order_index,
+               active.revision_id.label("chapter_revision_id"))
         .join_from(ProjectBinding, Project, Project.id == ProjectBinding.project_id)
-        .join(Chapter, Chapter.project_id == Project.id)
+        .join_from(Project, chapters, active.project_id == Project.id)
         .join(CanonRevision, CanonRevision.id == ProjectBinding.revision_id)
         .join(CanonLibrary, CanonLibrary.id == CanonRevision.library_id)
-        .where(Project.id == point.project_id, Chapter.id == point.chapter_id,
+        .where(Project.id == point.project_id, active.id == point.chapter_id,
                Project.owner_id == owner_id, CanonLibrary.owner_id == owner_id,
                CanonRevision.status.in_(("empty", "confirmed")))
     )).one_or_none()
@@ -251,16 +272,15 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
     if cursor > len(plain):
         raise HTTPException(422, "Cursor outside chapter")
     # Legacy ChapterVersion rows are historical snapshots, not the active text.
-    digest = hashlib.sha256(json.dumps([row.content or "", plain], ensure_ascii=False).encode()).hexdigest()
+    digest = row.chapter_revision_id or hashlib.sha256(
+        json.dumps([row.content or "", plain], ensure_ascii=False).encode()).hexdigest()
     stamp = ContextStamp(
         revision_id=row.revision_id, state_version=row.state_version, chapter_revision_id=digest,
         source_epoch=await source_epoch(db, owner_id, point.project_id),
     )
     prior = await db.scalars(
-        select(Chapter.plain_text).where(Chapter.project_id == point.project_id,
-                                         Chapter.order_index < row.order_index,
-                                         Chapter.status.in_(("accepted", "completed", "published")))
-        .order_by(Chapter.order_index, Chapter.id)
+        select(active.plain_text).where(active.order_index < row.order_index, active.status.in_(ACCEPTED))
+        .order_by(active.order_index, active.id)
     )
     texts = [t for t in prior if t] + [plain[:cursor]]
     ctx = ReadingContext(stamp=stamp, point=point.model_copy(update={"cursor": cursor}),

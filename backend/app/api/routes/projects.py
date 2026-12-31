@@ -3,7 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
@@ -261,15 +261,18 @@ async def get_project(
     result = await db.execute(
         select(Project)
         .options(
-            selectinload(Project.chapters),
+            # Read the version and its chapter bodies in the same statement.
+            joinedload(Project.binding),
+            joinedload(Project.chapters),
             selectinload(Project.project_characters).selectinload(ProjectCharacter.character),
             selectinload(Project.world_setting),
         )
         .where(Project.id == project_id, Project.owner_id == current_user.id)
     )
-    project = result.scalar_one_or_none()
+    project = result.unique().scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    project.state_version = project.binding.state_version if project.binding else None
     return project
 
 
