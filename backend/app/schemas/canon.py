@@ -87,3 +87,62 @@ class ImportPreview(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
     proposed_rules: list[ProposedRule] = Field(default_factory=list)
     unverified: list[str] = Field(default_factory=list)
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str | None = None
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
+    draft: bool = False
+
+
+class RefreshJobs(BaseModel):
+    job_id: str
+    draft_job_id: str | None = None
+
+
+class JobView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    kind: str
+    status: str
+    attempts: int
+    result: dict | None
+    error: str | None
+
+
+class SwitchRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str
+    expected_version: int = Field(ge=0)
+
+
+class StoryState(BaseModel):
+    library_id: str
+    revision_id: str
+    state_version: int
+    source_epoch: int
+    lookup_job_id: str | None
+    candidate_revision_ids: list[str]
+
+
+class RevisionDiff(BaseModel):
+    revision_id: str
+    parent_id: str | None
+    status: str
+    added: list[EvidenceItem]
+    removed: list[EvidenceItem]
+    affected_characters: list[str]
+    affected_chapter_ids: list[str]
+    conflicts: list[str]
+
+
+class EvidenceView(EvidenceItem):
+    title: str
+    edition: str
+    revision_id: str
+    status: str
+    paragraph_text: str

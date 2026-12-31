@@ -10,6 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import CanonLibrary, CanonRevision, Project, ProjectBinding, ProjectRule, User
 from app.models.canon import StoryStartRequest
 from app.schemas.canon import LibraryChoice, StartStory, StoryStart
+from app.services.reading_jobs import enqueue
+
+
+async def queue_initial_lookup(db: AsyncSession, owner_id: str, choice: LibraryChoice) -> None:
+    if choice.status == "empty":
+        await enqueue(db, "lookup", owner_id, f"initial:{choice.revision_id}", {"revision_id": choice.revision_id})
 
 
 async def library_choices(

@@ -30,31 +30,37 @@ async def _library(db: AsyncSession, owner_id: str, revision_id: str, *, lock=Fa
     return library
 
 
-async def _binding(db: AsyncSession, owner_id: str, project_id: str) -> ProjectBinding:
-    binding = await db.scalar(
+async def _binding(db: AsyncSession, owner_id: str, project_id: str, *, lock=True) -> ProjectBinding:
+    query = (
         select(ProjectBinding).join(Project, Project.id == ProjectBinding.project_id)
         .where(Project.id == project_id, Project.owner_id == owner_id)
-        .with_for_update(of=ProjectBinding).execution_options(populate_existing=True)
+        .execution_options(populate_existing=True)
     )
+    binding = await db.scalar(query.with_for_update(of=ProjectBinding) if lock else query)
     if not binding:
         raise HTTPException(404, "Bound project not found")
     return binding
 
 
-async def revision_evidence(db: AsyncSession, owner_id: str, revision_id: str) -> list[EvidenceItem]:
-    """Read the pinned revision plus ancestors. Never include project-only or revoked sources."""
-    library = await _library(db, owner_id, revision_id)
+def lineage(library_id: str, revision_id: str):
     revisions = select(CanonRevision.id, CanonRevision.parent_id).where(
-        CanonRevision.id == revision_id, CanonRevision.library_id == library.id,
+        CanonRevision.id == revision_id, CanonRevision.library_id == library_id,
     ).cte(recursive=True)
-    revisions = revisions.union_all(
+    return revisions.union(
         select(CanonRevision.id, CanonRevision.parent_id)
         .join(revisions, CanonRevision.id == revisions.c.parent_id)
-        .where(CanonRevision.library_id == library.id)
+        .where(CanonRevision.library_id == library_id)
     )
+
+
+async def revision_evidence(db: AsyncSession, owner_id: str, revision_id: str) -> list[EvidenceItem]:
+    """Read only grounded library evidence from the revision and its ancestors."""
+    library = await _library(db, owner_id, revision_id)
+    revisions = lineage(library.id, revision_id)
     previews = await db.scalars(
         select(CanonSource.preview).join(revisions, CanonSource.candidate_revision_id == revisions.c.id)
-        .where(CanonSource.owner_id == owner_id, CanonSource.project_id.is_(None), ~CanonSource.revoked)
+        .where(CanonSource.owner_id == owner_id, CanonSource.project_id.is_(None), ~CanonSource.revoked,
+               CanonSource.source_kind.not_in(("personal", "model")))
         .order_by(CanonSource.id)
     )
     return [item for preview in previews for item in ImportPreview.model_validate(preview).evidence]
@@ -106,11 +112,32 @@ async def ingest_hits(
 ) -> list[ImportPreview]:
     """Trusted adapter only. One refresh creates at most one child revision."""
     library = await _library(db, owner_id, revision_id, lock=True)
+    # Dedup keys include the base revision. Don't import an inherited passage
+    # again or silently reintroduce a withdrawn version through another branch.
+    ancestors = lineage(library.id, revision_id)
+    seen = defaultdict(set)
+    withdrawn = set()
+    rows = await db.execute(
+        select(CanonSource.location, CanonSource.source_version, CanonSource.revoked,
+               CanonSource.revision_id, CanonSource.dedup_key)
+        .join(CanonRevision, CanonRevision.id == CanonSource.revision_id)
+        .where(CanonRevision.library_id == library.id, CanonSource.owner_id == owner_id,
+               CanonSource.source_kind == "licensed", CanonSource.project_id.is_(None),
+               CanonSource.revoked | CanonSource.candidate_revision_id.in_(select(ancestors.c.id)))
+    )
+    for location, version, revoked, base, key in rows:
+        if revoked:
+            withdrawn.add((location, version))
+        else:
+            seen[location, version].add((base, key))
     sources = []
     for hit in hits:
         if hit.title != library.title or hit.edition != library.edition:
             raise HTTPException(409, "Source does not match the selected edition")
-        if not hit.text.strip():
+        address = hit.location, hit.source_version
+        if not hit.text.strip() or address in withdrawn:
+            continue
+        if any(_key(owner_id, None, base, "licensed", hit) == key for base, key in seen[address]):
             continue
         _check_text(hit.text)
         sources.append(("licensed", hit))
@@ -252,11 +279,14 @@ def _conflicts(previous: list[EvidenceItem], current: list[EvidenceItem], rules)
     """One example per conflicting property, even for large repeated excerpts."""
     conflicts = set()
     names = defaultdict(set)
+    aliases = defaultdict(set)
     values = defaultdict(dict)
     world_fields = {"world_rule", "timeline"}
     for item in [*previous, *current]:
         if item.field not in world_fields:
             names[item.name].add(item.subject_id)
+        if item.field == "alias":
+            aliases[item.value].add(item.subject_id)
         values[item.name, item.field][item.value, item.valid_from, item.valid_until] = None
     reported = set()
     for item in current:
@@ -270,7 +300,7 @@ def _conflicts(previous: list[EvidenceItem], current: list[EvidenceItem], rules)
                     conflicts.add(f"{item.name} {item.field}：{value} / {item.value}")
                     reported.add(key)
                     break
-        if item.field == "alias" and item.value in names:
+        if item.field == "alias" and (item.value in names or len(aliases[item.value]) > 1):
             conflicts.add(f"{item.name}：别名可能匹配 {item.value}")
         for rule in rules:
             if rule.subject_id == item.name and rule.field == item.field and rule.value != item.value:

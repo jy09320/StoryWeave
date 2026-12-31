@@ -9,12 +9,14 @@ from app.api.routes import ai, auth, canon, chapters, character_chat, characters
 from app.core.config import settings
 from app.core.error_handlers import register_exception_handlers
 from app.core.init_db import init_db
+from app.services.reading_jobs import workers
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await init_db()
-    yield
+    async with workers():
+        yield
 
 
 app = FastAPI(title="Ouki（偶记） - AI 长篇小说写作平台", version="0.1.0", lifespan=lifespan)

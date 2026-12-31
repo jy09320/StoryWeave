@@ -16,9 +16,11 @@ from app.models.project import (
     WorldSetting,
 )
 from app.models.user import User
+from app.models.reading import ReadingJob
 from app.models.canon import CanonLibrary, CanonRevision, ProjectBinding, ProjectRule
 
 __all__ = [
+    "ReadingJob",
     "CanonLibrary",
     "CanonRevision",
     "ProjectBinding",
