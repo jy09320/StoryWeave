@@ -213,6 +213,7 @@ async def test_belief_ending_in_before_is_separate_from_the_following_goal(story
     "先说服妹妹相信他遇难，再让兄妹重逢",
     "以后妹妹相信他遇难，再让兄妹重逢",
     "下一章妹妹相信他遇难，再让兄妹重逢",
+    "在妹妹相信他还活着之前，先让她收到匿名信",
 ])
 async def test_belief_inside_a_future_plan_is_not_initial_knowledge(story, plan):
     rules = parse_wish(StartStory(**dict(story, wish=plan + "。")))

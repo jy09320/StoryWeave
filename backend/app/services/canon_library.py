@@ -109,10 +109,11 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
         goal = None
         for candidate in _GOAL_START.finditer(text):
             tail = text[candidate.end():]
-            # A belief can end in 之前. An explicit plan prefix wins unless it starts a title.
+            # A belief can end in 之前, but 在…之前，先… is a single plan.
             first_clause = re.split(r"[,，]", tail, maxsplit=1)[0].strip()
             belief = _BELIEF.fullmatch(first_clause)
-            if belief and (not candidate["prefix"] or belief[1] in {"先知", "先生"}):
+            explicit_plan = candidate["prefix"] is not None or first_clause.startswith("在")
+            if belief and (not explicit_plan or belief[1] in {"先知", "先生"}):
                 continue
             setup, goal = sentence[:candidate.start()], tail
             break
