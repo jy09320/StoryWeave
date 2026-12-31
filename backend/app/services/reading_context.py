@@ -187,7 +187,7 @@ def _knowledge(ctx, facts, subjects, texts):
             belief = facts.get((actor, "initial_belief"))
             if not belief:
                 continue
-            target = re.fullmatch(r"([\w·]{1,26}?)(?:已|已经)?(?:遇难|死了?|失踪|幸存|活下来)", belief.value)
+            target = re.fullmatch(r"([\w·]{1,26}?)(?:已|已经)?(?:遇难|死|失踪|幸存|活下来)了?", belief.value)
             if target and (target[1] in {"他", "她"} or identify(target[1]) == subject):
                 ctx.excluded_reasons[belief.id] = "superseded"
                 del facts[actor, "initial_belief"]

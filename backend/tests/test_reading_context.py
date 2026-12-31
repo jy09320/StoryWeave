@@ -274,7 +274,8 @@ async def test_pov_does_not_learn_from_other_characters_or_rejected_text(client,
     assert "他遇难" in prompt and "妹妹仍在等信" in prompt
 
 
-async def test_zero_progress_does_not_disclose_undated_plot_or_overwrite_rules(db, accounts, client, stories):
+@pytest.mark.parametrize("belief", ["阿青遇难", "守塔人遇难了", "阿青遇难了"])
+async def test_zero_progress_does_not_disclose_undated_plot_or_overwrite_rules(db, accounts, client, stories, belief):
     from app.schemas.reading import StoryPoint
     from app.services.reading_context import resolve_context
 
@@ -288,17 +289,17 @@ async def test_zero_progress_does_not_disclose_undated_plot_or_overwrite_rules(d
     rev = previews[0].candidate_revision_id
     assert (await client.post(f"canon/revisions/{rev}/confirm")).status_code == 200
     resp = await client.post("canon/stories", json=dict(title="海灯纪", edition="小说版", revision_id=rev,
-                                                         request_id="zero", wish="让阿青幸存，妹妹以为阿青遇难。"))
+                                                         request_id="zero", wish=f"让阿青幸存，妹妹以为{belief}。"))
     ctx = await resolve_context(db, accounts[0].id, StoryPoint(**params(resp.json())))
     assert "幕后主使" not in str(ctx.world) and "遇难" not in str(ctx.world)
     assert ctx.world["novel:keeper"] == "幸存"
-    assert "阿青遇难" in str(ctx.dialogue["novel:sister"])
+    assert belief in ctx.dialogue["novel:sister"]
     chapter = await db.get(Chapter, ctx.point.chapter_id)
     chapter.plain_text = chapter.content = LETTER
     await db.commit()
     learned = await resolve_context(db, accounts[0].id, StoryPoint(**params(resp.json())))
     assert "幸存" in learned.dialogue["novel:sister"]
-    assert "阿青遇难" not in learned.dialogue["novel:sister"]
+    assert belief not in learned.dialogue["novel:sister"]
 
 
 @pytest.mark.parametrize("messages", ["revise"], indirect=True)
