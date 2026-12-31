@@ -109,9 +109,10 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
         goal = None
         for candidate in _GOAL_START.finditer(text):
             tail = text[candidate.end():]
-            # A name such as 先知 can start with the same character as an ordered plan.
+            # Only a clear title overrides the time cue. A plan can itself contain 相信.
             first_clause = re.split(r"[,，]", tail, maxsplit=1)[0].strip()
-            if _BELIEF.fullmatch(first_clause) and not first_clause.startswith("先让"):
+            belief = _BELIEF.fullmatch(first_clause)
+            if belief and belief[1] in {"先知", "先生"}:
                 continue
             setup, goal = sentence[:candidate.start()], tail
             break

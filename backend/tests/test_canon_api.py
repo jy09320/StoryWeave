@@ -198,3 +198,15 @@ async def test_belief_by_character_named_prophet_is_not_a_goal(story):
         ("守塔人", "fate", "幸存", True),
         ("先知", "initial_belief", "他遇难", True),
     ]
+
+
+@pytest.mark.parametrize("plan", [
+    "先说服妹妹相信他遇难，再让兄妹重逢",
+    "以后妹妹相信他遇难，再让兄妹重逢",
+    "下一章妹妹相信他遇难，再让兄妹重逢",
+])
+async def test_belief_inside_a_future_plan_is_not_initial_knowledge(story, plan):
+    rules = parse_wish(StartStory(**dict(story, wish=plan + "。")))
+    assert [(r.subject_id, r.field, r.value, r.locked) for r in rules] == [
+        ("story", "future_goal", plan, False),
+    ]
