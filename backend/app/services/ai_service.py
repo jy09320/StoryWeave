@@ -20,6 +20,7 @@ from app.services.llm_resilience import (
 )
 from app.services.llm_error_wrapper import wrap_llm_error
 from app.services.model_cards import clamp_temperature, get_max_output, guess_service_from_base_url
+from app.services.reading_context import bound_context, reading_prompt
 from app.services.runtime_ai_config import runtime_ai_config_service
 from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 
@@ -368,7 +369,11 @@ class AIService:
         project_id: str,
         chapter_id: str | None,
         owner_id: str | None = None,
+        cursor: int | None = None,
+        pov_id: str | None = None,
     ) -> dict[str, Any] | None:
+        if ctx := await bound_context(db, project_id, chapter_id, owner_id, cursor, pov_id):
+            return {"reading": ctx}
         return await self._load_generation_context(
             db,
             project_id=project_id,
@@ -385,13 +390,24 @@ class AIService:
         text: str,
         instruction: str,
         owner_id: str | None = None,
+        cursor: int | None = None,
+        pov_id: str | None = None,
     ) -> dict[str, Any]:
-        loaded = await self._load_generation_context(
+        loaded = await self.load_generation_context(
             db,
             project_id=project_id,
             chapter_id=chapter_id,
+            cursor=cursor, pov_id=pov_id,
             owner_id=owner_id,
         )
+        if loaded and (ctx := loaded.get("reading")):
+            prompt = reading_prompt(ctx)
+            return {
+                "intent": self._detect_generation_intent(instruction, ctx.tail),
+                "sections": [{"title": "阅读依据", "content": prompt}],
+                "final_instruction": instruction + "\n" + prompt,
+                "metadata": {"project_found": True, "chapter_found": True, **ctx.metadata()},
+            }
         intent = self._detect_generation_intent(instruction, text)
         if not loaded:
             return {
@@ -673,6 +689,16 @@ class AIService:
         if fallback_text:
             yield fallback_text
 
+    async def _generation_inputs(self, db, project_id, chapter_id, text, instruction, owner_id, cursor, pov_id):
+        if ctx := await bound_context(db, project_id, chapter_id, owner_id, cursor, pov_id):
+            # The editor may send the whole chapter, including the suffix.
+            # Keep material from sources in the user message, never in system.
+            return instruction, reading_prompt(ctx)
+        resolved = await self.build_generation_instruction(
+            db, project_id=project_id, chapter_id=chapter_id, text=text, instruction=instruction, owner_id=owner_id,
+        )
+        return resolved, text
+
     async def generate_stream(
         self,
         db: AsyncSession,
@@ -686,14 +712,11 @@ class AIService:
         temperature: float,
         max_tokens: int,
         owner_id: str | None = None,
+        cursor: int | None = None,
+        pov_id: str | None = None,
     ):
-        instruction = await self.build_generation_instruction(
-            db,
-            project_id=project_id,
-            chapter_id=chapter_id,
-            text=text,
-            instruction=instruction,
-            owner_id=owner_id,
+        instruction, text = await self._generation_inputs(
+            db, project_id, chapter_id, text, instruction, owner_id, cursor, pov_id,
         )
         runtime_config = await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
         provider = str(runtime_config["provider"])
@@ -732,14 +755,11 @@ class AIService:
         temperature: float,
         max_tokens: int,
         owner_id: str | None = None,
+        cursor: int | None = None,
+        pov_id: str | None = None,
     ) -> str:
-        resolved_instruction = await self.build_generation_instruction(
-            db,
-            project_id=project_id,
-            chapter_id=chapter_id,
-            text=text,
-            instruction=instruction,
-            owner_id=owner_id,
+        resolved_instruction, text = await self._generation_inputs(
+            db, project_id, chapter_id, text, instruction, owner_id, cursor, pov_id,
         )
         runtime_config = await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
         provider = str(runtime_config["provider"])
@@ -952,7 +972,7 @@ class AIService:
         model_id: str | None = None,
         owner_id: str | None = None,
     ) -> dict[str, Any]:
-        loaded = await self._load_generation_context(
+        loaded = await self.load_generation_context(
             db,
             project_id=project_id,
             chapter_id=None,
@@ -960,6 +980,15 @@ class AIService:
         )
         if not loaded:
             return {"answer": "未找到对应项目。", "sources": [], "query_terms": []}
+
+        if ctx := loaded.get("reading"):
+            answer = await self.generate_plain_text(
+                db, text=reading_prompt(ctx) + "\n问题：" + question,
+                instruction="仅依据当前阅读资料回答问题。缺少依据时说明未核实。",
+                model_provider=model_provider, model_id=model_id, temperature=0.3, max_tokens=1200, owner_id=owner_id,
+            )
+            return {"answer": answer, "sources": [{"type": "canon", "label": e} for e in ctx.evidence_ids],
+                    "query_terms": []}
 
         project = loaded["project"]
         story_memory = loaded["story_memory"]

@@ -299,6 +299,9 @@ class DraftReviserService:
             system_prompt = _REVISER_SYSTEM_PROMPT
             default_temperature = 0.3  # Lower temp for precise edits
 
+        if context_bundle.get("reading_prompt"):
+            prompt += "\n" + context_bundle["reading_prompt"]
+
         # Resolve reviser model config from router if available
         router = request.get("router")
         if router:

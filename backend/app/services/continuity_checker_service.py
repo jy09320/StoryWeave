@@ -118,6 +118,13 @@ class ContinuityCheckerService:
             return base_report
 
         normalized = self._normalize_report(payload)
+        if "reading_fact_ids" in context_bundle:
+            cited = set(context_bundle["reading_fact_ids"])
+            for key in ("character_conflicts", "knowledge_boundary_conflicts", "world_rule_conflicts",
+                        "timeline_conflicts", "open_loop_misalignment"):
+                normalized[key] = [issue for issue in normalized[key] if issue["evidence"] in cited]
+            # A discarded guess cannot affect severity or trigger a rewrite.
+            normalized.update(summary="", severity="low")
         return self._merge_reports(base_report=base_report, llm_report=normalized)
 
     def _build_rule_based_report(
@@ -303,6 +310,10 @@ class ContinuityCheckerService:
                     }
                 )
 
+        if "reading_fact_ids" in context_bundle:
+            # Legacy template words or model plans are not evidence of who knows what.
+            report["knowledge_boundary_conflicts"] = []
+
         # === Expanded rule-based checks (ported from InkOS) ===
         self._check_surprise_markers(draft_content, report)
         self._check_meta_narration(draft_content, report)
@@ -369,6 +380,8 @@ class ContinuityCheckerService:
             "候选正文：",
             clip_text(draft_content, limit=1800) or "",
         ]
+        if reading := context_bundle.get("reading_prompt"):
+            parts.extend([reading, "每项冲突的 evidence 仅填写对应依据的 id。无对应依据时不判冲突。"])
         return "\n\n".join(parts)
 
     def _normalize_report(self, payload: dict[str, Any]) -> dict[str, Any]:

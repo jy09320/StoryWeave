@@ -291,6 +291,8 @@ class ContinuationPlannerService:
             f"用户指令：{request.get('user_instruction') or ''}",
             f"用户输入：{clip_text(request.get('user_text'), limit=1600) or ''}",
         ]
+        if request.get("reading_prompt"):
+            parts.append(request["reading_prompt"])
         if self._is_chapter_completion_request(request.get("user_instruction")):
             parts.append("额外要求：用户这次不是只要续一点，而是要写到本章结束，请把“本章收束”当成硬目标。")
         chapter_tail = self._extract_chapter_tail(chapter, source_limit=1200, clip_limit=500)

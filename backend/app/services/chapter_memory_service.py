@@ -17,6 +17,8 @@ from app.models.project import (
     ProjectCharacter,
 )
 from app.services.ai_service import ai_service
+from app.schemas.reading import ReadingContext
+from app.services.reading_context import bound_context, model_facts, reading_prompt
 from app.services.text_utils import clip_text
 
 logger = logging.getLogger(__name__)
@@ -153,12 +155,16 @@ class ChapterMemoryService:
             await self._delete_memory_for_empty_chapter(db, chapter_id=chapter.id)
             return None
 
-        character_names = await self._load_project_character_names(db, project_id=project.id)
+        reading = await bound_context(db, project.id, chapter.id, project.owner_id)
+        character_names = (
+            sorted({fact.name for fact in model_facts(reading)}) if reading else
+            await self._load_project_character_names(db, project_id=project.id)
+        )
         memory_payload = await self._build_memory_payload(
             db,
             project=project,
             chapter=chapter,
-            character_names=character_names,
+            character_names=character_names, reading=reading,
         )
 
         memory_result = await db.execute(select(ChapterMemory).where(ChapterMemory.chapter_id == chapter.id))
@@ -233,12 +239,17 @@ class ChapterMemoryService:
         project: Project,
         chapter: Chapter,
         character_names: list[str],
+        reading: ReadingContext | None = None,
     ) -> dict:
+        if reading:
+            # The deterministic fallback uses the same saved text and must
+            # not revive unversioned author summaries, notes or titles.
+            chapter = Chapter(id=chapter.id, title="", plain_text=chapter.plain_text)
         ai_payload = await self._try_extract_with_ai(
             db,
             project=project,
             chapter=chapter,
-            character_names=character_names,
+            character_names=character_names, reading=reading,
         )
         if ai_payload:
             return self._normalize_payload(ai_payload, chapter=chapter, character_names=character_names)
@@ -251,12 +262,15 @@ class ChapterMemoryService:
         project: Project,
         chapter: Chapter,
         character_names: list[str],
+        reading: ReadingContext | None = None,
     ) -> dict | None:
         source_text = (chapter.plain_text or "").strip()
         if len(source_text) < 200:
             return None
 
-        prompt_text = self._build_prompt_text(
+        prompt_text = (
+            reading_prompt(reading) + "\n只从本章正文抽取记忆，跳过未来安排和参考设定。\n" + source_text[:8000]
+        ) if reading else self._build_prompt_text(
             project=project,
             chapter=chapter,
             source_text=source_text,

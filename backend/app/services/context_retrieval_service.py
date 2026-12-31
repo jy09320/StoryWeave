@@ -10,6 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, ChapterMemory, DocumentChunk, ProjectStoryMemory, StoryEntity, StoryEvent, StoryOpenLoop, StoryRelation
+from app.schemas.reading import ReadingContext
+from app.services.reading_context import is_bound
 from app.services.text_utils import clip_text
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{1,8}")
@@ -81,6 +83,13 @@ class ContextRetrievalService:
         "open_loop": 1.5,
     }
 
+    @staticmethod
+    def reading_retrieval(ctx: ReadingContext) -> dict[str, Any]:
+        # No graph or recency fallback may supplement a pinned reading.
+        return {"query_terms": [], "chunks": [], "graph_evidence": [],
+                "metadata": {"source": "reading", "project_found": True, "chapter_found": True,
+                             **ctx.metadata()}}
+
     async def retrieve_graph_evidence_only(
         self,
         db: AsyncSession,
@@ -98,6 +107,8 @@ class ContextRetrievalService:
         This method is designed to run concurrently with the Planner since
         graph evidence does NOT depend on Planner output.
         """
+        if await is_bound(db, project_id):
+            return []
         query_terms = self._build_query_terms(
             chapter=chapter,
             text=text,
@@ -126,6 +137,8 @@ class ContextRetrievalService:
         limit: int = 8,
         skip_graph_evidence: bool = False,
     ) -> dict[str, Any]:
+        if await is_bound(db, project_id):
+            return {"query_terms": [], "chunks": [], "graph_evidence": [], "metadata": {"source": "reading"}}
         query_terms = self._build_query_terms(
             chapter=chapter,
             text=text,

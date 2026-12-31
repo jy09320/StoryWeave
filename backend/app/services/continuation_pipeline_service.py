@@ -20,6 +20,7 @@ from app.services.draft_observer_service import observe_and_update
 from app.services.draft_reviser_service import draft_reviser_service
 from app.services.genre_audit_config import detect_genres, get_genre_profile
 from app.services.llm_resilience import PartialResponseError
+from app.services.reading_context import model_facts, reading_prompt
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.step_model_router import StepModelRouter
 from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
@@ -70,6 +71,8 @@ class ContinuationPipelineService:
         revision_mode: str | None = None,
         routing_profile: str | None = None,
         step_overrides: dict[str, dict[str, Any]] | None = None,
+        cursor: int | None = None,
+        pov_id: str | None = None,
     ) -> dict[str, Any]:
         router = StepModelRouter(
             default_provider=model_provider,
@@ -98,10 +101,16 @@ class ContinuationPipelineService:
             db,
             project_id=project_id,
             chapter_id=chapter_id,
+            cursor=cursor, pov_id=pov_id,
             owner_id=owner_id,
         )
         if not loaded_context:
             raise RuntimeError("Project generation context not found")
+
+        reading = loaded_context.get("reading")
+        if reading:
+            user_text = request["user_text"] = reading.tail
+            request["reading_prompt"] = reading_prompt(reading)
 
         # --- Phase 1: Planner + Retriever-A (graph evidence) run concurrently ---
         concurrent_started = perf_counter()
@@ -123,11 +132,11 @@ class ContinuationPipelineService:
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
         story_memory: ProjectStoryMemory | None = loaded_context.get("story_memory")
 
-        planner_task = asyncio.create_task(
-            continuation_planner_service.plan(db, request=request, loaded_context=loaded_context)
-        )
-        retriever_a_task = asyncio.create_task(
-            context_retrieval_service.retrieve_graph_evidence_only(
+        planner = continuation_planner_service.plan(db, request=request, loaded_context=loaded_context)
+        if reading:
+            plan, graph_evidence_or_exc = await planner, []
+        else:
+            graph = context_retrieval_service.retrieve_graph_evidence_only(
                 db,
                 project_id=request["project_id"],
                 chapter=chapter,
@@ -136,11 +145,7 @@ class ContinuationPipelineService:
                 recent_memories=recent_memories,
                 story_memory=story_memory,
             )
-        )
-
-        plan, graph_evidence_or_exc = await asyncio.gather(
-            planner_task, retriever_a_task, return_exceptions=True
-        )
+            plan, graph_evidence_or_exc = await asyncio.gather(planner, graph, return_exceptions=True)
         if isinstance(graph_evidence_or_exc, Exception):
             logger.warning("Graph evidence retrieval failed: %s", graph_evidence_or_exc)
             graph_evidence: list[dict[str, Any]] = []
@@ -432,7 +437,7 @@ class ContinuationPipelineService:
         warnings = self._collect_warnings(continuity_report)
 
         # === Observer: auto-extract facts from generated draft ===
-        if chapter_id and draft.get("content"):
+        if not reading and chapter_id and draft.get("content"):
             try:
                 project = loaded_context.get("project")
                 known_names = [
@@ -462,6 +467,7 @@ class ContinuationPipelineService:
             "fallbacks": fallbacks,
             "trace": trace,
             "metadata": {
+                **(reading.metadata() if reading else {}),
                 "planner_used": True,
                 "retriever_used": True,
                 "checker_used": True,
@@ -535,6 +541,8 @@ class ContinuationPipelineService:
         chapter = loaded_context.get("chapter")
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
         story_memory: ProjectStoryMemory | None = loaded_context.get("story_memory")
+        if reading := loaded_context.get("reading"):
+            return context_retrieval_service.reading_retrieval(reading)
         retrieval_limit = 6
         retrieval_text = "\n".join(
             piece for piece in [request.get("user_text") or "", plan.get("writing_goal") or ""] if piece
@@ -577,6 +585,15 @@ class ContinuationPipelineService:
         retrieval: dict[str, Any],
         plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if reading := loaded_context.get("reading"):
+            return {
+                "reading_prompt": request["reading_prompt"],
+                "reading_fact_ids": [f.id for f in model_facts(reading)],
+                "current_chapter_tail": reading.tail,
+                "preferred_continuation_anchor": reading.tail[-180:],
+                "token_budget_report": {"estimated_tokens": len(request["reading_prompt"])},
+                "metadata": retrieval["metadata"],
+            }
         project: Project = loaded_context["project"]
         chapter = loaded_context.get("chapter")
         previous_chapter = loaded_context.get("previous_chapter")
@@ -751,6 +768,11 @@ class ContinuationPipelineService:
         plan: dict[str, Any],
         context_bundle: dict[str, Any],
     ) -> str:
+        if reading := context_bundle.get("reading_prompt"):
+            return "\n".join([
+                "紧接正文承接点写作。计划仅作建议，出现冲突时以阅读依据为准。只输出新增正文。",
+                user_instruction, reading, "续写计划", str(plan),
+            ])
         parts: list[str] = []
         preferred_anchor = context_bundle.get("preferred_continuation_anchor") or user_text
         anchor_focus = context_bundle.get("current_tail_focus") or context_bundle.get("previous_tail_focus") or preferred_anchor

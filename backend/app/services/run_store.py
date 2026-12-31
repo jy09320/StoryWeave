@@ -28,13 +28,14 @@ class RunStore:
         self._subscribers: dict[str, list[asyncio.Queue]] = {}
         self._lock = asyncio.Lock()
 
-    async def create(self, *, project_id: str, chapter_id: str | None, instruction: str) -> str:
+    async def create(self, *, project_id: str, chapter_id: str | None, instruction: str, owner_id: str | None = None) -> str:
         """Create a new run and return its request_id."""
         request_id = str(uuid.uuid4())
         now = datetime.now(UTC).isoformat()
         run = {
             "request_id": request_id,
             "project_id": project_id,
+            "owner_id": owner_id,
             "chapter_id": chapter_id,
             "instruction": instruction,
             "status": "queued",

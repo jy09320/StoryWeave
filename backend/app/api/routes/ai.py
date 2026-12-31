@@ -7,10 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.deps import get_current_user
-from app.core.database import get_db
+from app.core.database import async_session, get_db
 from app.models.user import User
 from app.schemas.project import (
-    AIGenerateRequest,
     AIContextPreviewResponse,
     AIContinuationDebugResponse,
     AIContinuationGenerateResponse,
@@ -18,6 +17,7 @@ from app.schemas.project import (
     StoryQARequest,
     StoryQAResponse,
 )
+from app.schemas.reading import ReadingGenerateRequest
 from app.services.ai_service import ai_service
 from app.services.continuation_pipeline_service import continuation_pipeline_service
 from app.services.context_retrieval_service import context_retrieval_service
@@ -30,25 +30,26 @@ router = APIRouter()
 
 @router.post("/generate")
 async def generate_text(
-    req: AIGenerateRequest,
-    db: AsyncSession = Depends(get_db),
+    req: ReadingGenerateRequest,
     current_user: User = Depends(get_current_user),
 ):
     async def event_generator():
         try:
-            async for chunk in ai_service.generate_stream(
-                db,
-                project_id=req.project_id,
-                chapter_id=req.chapter_id,
-                text=req.text,
-                instruction=req.instruction,
-                model_provider=req.model_provider,
-                model_id=req.model_id,
-                temperature=req.temperature,
-                max_tokens=req.max_tokens,
-                owner_id=current_user.id,
-            ):
-                yield {"event": "message", "data": json.dumps({"content": chunk})}
+            async with async_session() as db:
+                async for chunk in ai_service.generate_stream(
+                    db,
+                    project_id=req.project_id,
+                    chapter_id=req.chapter_id,
+                    cursor=req.cursor, pov_id=req.pov_id,
+                    text=req.text,
+                    instruction=req.instruction,
+                    model_provider=req.model_provider,
+                    model_id=req.model_id,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                    owner_id=current_user.id,
+                ):
+                    yield {"event": "message", "data": json.dumps({"content": chunk})}
             yield {"event": "done", "data": json.dumps({"status": "complete"})}
         except Exception as e:
             yield {"event": "error", "data": json.dumps({"error": str(e)})}
@@ -58,7 +59,7 @@ async def generate_text(
 
 @router.post("/generate-once")
 async def generate_text_once(
-    req: AIGenerateRequest,
+    req: ReadingGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -66,6 +67,7 @@ async def generate_text_once(
         db,
         project_id=req.project_id,
         chapter_id=req.chapter_id,
+        cursor=req.cursor, pov_id=req.pov_id,
         text=req.text,
         instruction=req.instruction,
         model_provider=req.model_provider,
@@ -79,7 +81,7 @@ async def generate_text_once(
 
 @router.post("/context-preview", response_model=AIContextPreviewResponse)
 async def generate_context_preview(
-    req: AIGenerateRequest,
+    req: ReadingGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -87,6 +89,7 @@ async def generate_context_preview(
         db,
         project_id=req.project_id,
         chapter_id=req.chapter_id,
+        cursor=req.cursor, pov_id=req.pov_id,
         text=req.text,
         instruction=req.instruction,
         owner_id=current_user.id,
@@ -96,7 +99,7 @@ async def generate_context_preview(
 
 @router.post("/retrieval-preview", response_model=AIRetrievalPreviewResponse)
 async def generate_retrieval_preview(
-    req: AIGenerateRequest,
+    req: ReadingGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -104,10 +107,14 @@ async def generate_retrieval_preview(
         db,
         project_id=req.project_id,
         chapter_id=req.chapter_id,
+        cursor=req.cursor, pov_id=req.pov_id,
         owner_id=current_user.id,
     )
     if not loaded:
         return AIRetrievalPreviewResponse(query_terms=[], chunks=[], metadata={"project_found": False})
+
+    if ctx := loaded.get("reading"):
+        return AIRetrievalPreviewResponse(**context_retrieval_service.reading_retrieval(ctx))
 
     retrieval = await context_retrieval_service.retrieve_for_generation(
         db,
@@ -129,7 +136,7 @@ async def generate_retrieval_preview(
 
 @router.post("/continuation/generate")
 async def generate_with_continuation_pipeline(
-    req: AIGenerateRequest,
+    req: ReadingGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -140,13 +147,13 @@ async def generate_with_continuation_pipeline(
     or GET /continuation/stream/{request_id} for SSE progress.
     """
     request_id = await run_store.create(
+        owner_id=current_user.id,
         project_id=req.project_id,
         chapter_id=req.chapter_id,
         instruction=req.instruction,
     )
 
     async def _run():
-        from app.core.database import async_session
         async with async_session() as bg_db:
             try:
                 await run_store.mark_running(request_id, "planner")
@@ -163,6 +170,7 @@ async def generate_with_continuation_pipeline(
                     bg_db,
                     project_id=req.project_id,
                     chapter_id=req.chapter_id,
+                    cursor=req.cursor, pov_id=req.pov_id,
                     user_text=req.text,
                     user_instruction=req.instruction,
                     model_provider=req.model_provider,
@@ -194,7 +202,7 @@ async def get_pipeline_result(
 ):
     """Poll for pipeline result. Returns 200 with result, 202 if still processing, 404 if not found."""
     run = await run_store.get(request_id)
-    if not run:
+    if not run or run.get("owner_id") != current_user.id:
         raise HTTPException(status_code=404, detail="Request not found")
 
     if run["status"] == "succeeded":
@@ -235,7 +243,7 @@ async def stream_pipeline_progress(
 ):
     """SSE stream for real-time pipeline progress."""
     run = await run_store.get(request_id)
-    if not run:
+    if not run or run.get("owner_id") != current_user.id:
         raise HTTPException(status_code=404, detail="Request not found")
 
     async def event_generator():
@@ -263,8 +271,7 @@ async def stream_pipeline_progress(
 
 @router.post("/continuation/stream")
 async def stream_continuation_pipeline(
-    req: AIGenerateRequest,
-    db: AsyncSession = Depends(get_db),
+    req: ReadingGenerateRequest,
     current_user: User = Depends(get_current_user),
 ):
     queue: asyncio.Queue[dict[str, str] | None] = asyncio.Queue()
@@ -274,21 +281,23 @@ async def stream_continuation_pipeline(
 
     async def run_pipeline():
         try:
-            result = await continuation_pipeline_service.run(
-                db,
-                project_id=req.project_id,
-                chapter_id=req.chapter_id,
-                user_text=req.text,
-                user_instruction=req.instruction,
-                model_provider=req.model_provider,
-                model_id=req.model_id,
-                temperature=req.temperature,
-                max_tokens=req.max_tokens,
-                owner_id=current_user.id,
-                debug=False,
-                progress_callback=push_progress,
-                revision_mode=req.revision_mode,
-            )
+            async with async_session() as db:
+                result = await continuation_pipeline_service.run(
+                    db,
+                    project_id=req.project_id,
+                    chapter_id=req.chapter_id,
+                    cursor=req.cursor, pov_id=req.pov_id,
+                    user_text=req.text,
+                    user_instruction=req.instruction,
+                    model_provider=req.model_provider,
+                    model_id=req.model_id,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                    owner_id=current_user.id,
+                    debug=False,
+                    progress_callback=push_progress,
+                    revision_mode=req.revision_mode,
+                )
             response_payload = AIContinuationGenerateResponse(
                 final_content=result["final_content"],
                 continuity_report=result["continuity_report"],
@@ -323,7 +332,7 @@ async def stream_continuation_pipeline(
 
 @router.post("/continuation/debug")
 async def debug_continuation_pipeline(
-    req: AIGenerateRequest,
+    req: ReadingGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -334,6 +343,7 @@ async def debug_continuation_pipeline(
                 db,
                 project_id=req.project_id,
                 chapter_id=req.chapter_id,
+                cursor=req.cursor, pov_id=req.pov_id,
                 user_text=req.text,
                 user_instruction=req.instruction,
                 model_provider=req.model_provider,
