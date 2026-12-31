@@ -83,7 +83,7 @@ _NAME = r"([\w·]{1,26}?)"
 _FATE = re.compile(r"(?:让|保留)" + _NAME + r"(幸存|活下来|失踪|遇难)(?:的结局)?")
 _BELIEF = re.compile(_NAME + r"(?:仍然|仍|还)?(?:以为|相信|认为)(.+)")
 _AMBIGUOUS_SUBJECT = re.compile(r"不|没|未|别|勿|并非|也许|或许|可能|大概|恐怕|似乎|假如|如果")
-_GOAL_START = re.compile(r"(?:^|[,，])\s*(?=先|以后|将来|最后|下一章|[^,，]+之前[,，]\s*先)")
+_GOAL_START = re.compile(r"(?:^|[,，])\s*(?=(?P<prefix>先|以后|将来|最后|下一章)|[^,，]+之前[,，]\s*先)")
 
 
 def parse_wish(data: StartStory) -> list[ProjectRule]:
@@ -109,10 +109,10 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
         goal = None
         for candidate in _GOAL_START.finditer(text):
             tail = text[candidate.end():]
-            # Only a clear title overrides the time cue. A plan can itself contain 相信.
+            # A belief can end in 之前. An explicit plan prefix wins unless it starts a title.
             first_clause = re.split(r"[,，]", tail, maxsplit=1)[0].strip()
             belief = _BELIEF.fullmatch(first_clause)
-            if belief and belief[1] in {"先知", "先生"}:
+            if belief and (not candidate["prefix"] or belief[1] in {"先知", "先生"}):
                 continue
             setup, goal = sentence[:candidate.start()], tail
             break

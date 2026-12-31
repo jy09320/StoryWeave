@@ -200,6 +200,15 @@ async def test_belief_by_character_named_prophet_is_not_a_goal(story):
     ]
 
 
+async def test_belief_ending_in_before_is_separate_from_the_following_goal(story):
+    story["wish"] = "妹妹相信他死在黎明之前，先让她查明真相。"
+    rules = parse_wish(StartStory(**story))
+    assert [(r.subject_id, r.field, r.value, r.locked) for r in rules] == [
+        ("妹妹", "initial_belief", "他死在黎明之前", True),
+        ("story", "future_goal", "先让她查明真相", False),
+    ]
+
+
 @pytest.mark.parametrize("plan", [
     "先说服妹妹相信他遇难，再让兄妹重逢",
     "以后妹妹相信他遇难，再让兄妹重逢",
