@@ -102,9 +102,12 @@ async def test_project_binding_and_deletion_boundaries(db, accounts):
     await db.refresh(a, ["binding"])
     assert a.binding.revision_id == revision.id
     assert inspect(Project).relationships.binding.viewonly
+    second = CanonRevision(library_id=library.id, parent_id=revision.id, status="confirmed")
+    db.add(second)
+    await db.flush()
     with pytest.raises(IntegrityError):
         async with db.begin_nested():
-            await db.execute(ProjectBinding.__table__.insert().values(project_id=a.id, revision_id=revision.id))
+            await db.execute(ProjectBinding.__table__.insert().values(project_id=a.id, revision_id=second.id))
 
     await db.execute(delete(Project).where(Project.id == a.id))
     assert await db.scalar(select(CanonLibrary.id)) == library.id

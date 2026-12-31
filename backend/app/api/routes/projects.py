@@ -78,7 +78,7 @@ def _build_world_setting_payload(data: ProjectCreate) -> dict[str, str | None]:
         locations = "补充故事高频发生地点与阶段性地图。"
 
     return {
-        "title": f"{data.title}世界观设定",
+        "title": f"{data.title}世界观设定"[:200],
         "overview": (
             f"频道：{channel_text}\n"
             f"题材：{genre_text}\n"
@@ -227,23 +227,29 @@ async def create_project(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    project, _ = await prepare_project(db, current_user.id, data)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def prepare_project(db: AsyncSession, owner_id: str, data: ProjectCreate) -> tuple[Project, Chapter]:
+    """Create the project and starter chapters in the caller's transaction."""
     project_payload = data.model_dump(exclude={"ai_draft"})
     if data.ai_draft and not project_payload.get("description"):
         project_payload["description"] = data.ai_draft.summary
 
-    project = Project(**project_payload, owner_id=current_user.id)
+    project = Project(**project_payload, owner_id=owner_id)
     db.add(project)
     await db.flush()
 
     world_setting = WorldSetting(project_id=project.id, **_build_world_setting_payload(data))
     db.add(world_setting)
 
-    for chapter_payload in _build_starter_chapters(data):
-        db.add(Chapter(project_id=project.id, **chapter_payload))
-
-    await db.commit()
-    await db.refresh(project)
-    return project
+    chapters = [Chapter(project_id=project.id, **payload) for payload in _build_starter_chapters(data)]
+    db.add_all(chapters)
+    await db.flush()
+    return project, chapters[0]
 
 
 @router.get("/{project_id}", response_model=ProjectDetailResponse)

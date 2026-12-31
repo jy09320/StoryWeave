@@ -55,3 +55,18 @@ class ProjectRule(Base):
     value: Mapped[str] = mapped_column(Text)
     valid_from: Mapped[int] = mapped_column(Integer, default=0)
     locked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class StoryStartRequest(Base):
+    """The original response remains stable after a binding or chapter changes."""
+
+    __tablename__ = "story_start_requests"
+
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), unique=True)
+    chapter_id: Mapped[str] = mapped_column(String(26))
+    revision_id: Mapped[str] = mapped_column(String(26))
+    state_version: Mapped[int] = mapped_column(Integer)
+    lookup_pending: Mapped[bool] = mapped_column(Boolean)
