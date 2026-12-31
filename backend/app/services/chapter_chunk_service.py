@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, Character, DocumentChunk, ProjectCharacter
+from app.services.text_utils import clip_text
 
 _SCENE_BREAK_HINTS = ("场景", "转场", "与此同时", "另一边", "片刻后", "次日", "几个时辰后")
 _TIME_HINTS = ("清晨", "早晨", "上午", "中午", "午后", "傍晚", "夜里", "深夜", "凌晨", "次日", "第二天", "第三天")
@@ -125,7 +126,7 @@ class ChapterChunkService:
                             chapter_order=chapter_order,
                         ),
                         "content": content,
-                        "content_short": self._clip_text(content, limit=180),
+                        "content_short": clip_text(content, limit=180),
                         "characters": self._extract_characters(content, character_names),
                         "tags": self._extract_tags(content),
                         "start_offset": start_offset if isinstance(start_offset, int) and start_offset >= 0 else None,
@@ -223,16 +224,6 @@ class ChapterChunkService:
 
     def _normalize_space(self, value: str) -> str:
         return re.sub(r"\s+", " ", value).strip()
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        if value is None:
-            return None
-        normalized = self._normalize_space(value)
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
 
 
 chapter_chunk_service = ChapterChunkService()

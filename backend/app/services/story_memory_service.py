@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, ChapterMemory, MemoryEvidenceLink, ProjectStoryMemory
+from app.services.text_utils import clip_text, safe_text
 
 
 class StoryMemoryService:
@@ -112,11 +113,11 @@ class StoryMemoryService:
             return None
         ordered: list[str] = []
         for part in summary_parts:
-            cleaned = self._clip_text(part, limit=160)
+            cleaned = clip_text(part, limit=160)
             if cleaned and cleaned not in ordered:
                 ordered.append(cleaned)
         combined = " ".join(ordered)
-        return self._clip_text(combined, limit=800)
+        return clip_text(combined, limit=800)
 
     def _merge_open_loops(
         self,
@@ -198,13 +199,13 @@ class StoryMemoryService:
                         "latest_state": after,
                         "latest_reason": reason,
                         "last_updated_chapter_order": chapter_order,
-                        "progression": [self._clip_text(after, limit=60)],
+                        "progression": [clip_text(after, limit=60)],
                     }
                     continue
                 current["latest_state"] = after
                 current["latest_reason"] = reason
                 current["last_updated_chapter_order"] = chapter_order
-                step = self._clip_text(after, limit=60)
+                step = clip_text(after, limit=60)
                 if step and step not in current["progression"]:
                     current["progression"].append(step)
 
@@ -233,9 +234,9 @@ class StoryMemoryService:
         for memory in chapter_memories[-8:]:
             chapter_order = chapter_index_map.get(memory.chapter_id, 0)
             for item in memory.timeline_markers:
-                time = self._safe_text(item.get("time")) or "未明示"
-                location = self._safe_text(item.get("location")) or "未明示"
-                scene = self._safe_text(item.get("scene")) or ""
+                time = safe_text(item.get("time")) or "未明示"
+                location = safe_text(item.get("location")) or "未明示"
+                scene = safe_text(item.get("scene")) or ""
                 marker = f"{time}|{location}|{scene}"
                 constraints[marker] = {
                     "time": time,
@@ -251,15 +252,15 @@ class StoryMemoryService:
         rules: OrderedDict[str, dict] = OrderedDict()
         for memory in chapter_memories[-8:]:
             for item in memory.knowledge_state_changes:
-                visibility = self._safe_text(item.get("visibility")) or "private"
-                fact = self._safe_text(item.get("learned_fact"))
+                visibility = safe_text(item.get("visibility")) or "private"
+                fact = safe_text(item.get("learned_fact"))
                 if visibility not in {"group", "public"} or not fact:
                     continue
                 marker = fact
                 rules[marker] = {
                     "rule": fact,
                     "visibility": visibility,
-                    "subject": self._safe_text(item.get("subject")) or "未知主体",
+                    "subject": safe_text(item.get("subject")) or "未知主体",
                 }
         return list(rules.values())[:10]
 
@@ -283,7 +284,7 @@ class StoryMemoryService:
         recent = chapter_memories[-3:]
         for index, memory in enumerate(recent):
             excerpt = memory.summary_short or memory.summary_long or summary
-            excerpt = self._clip_text(excerpt, limit=180)
+            excerpt = clip_text(excerpt, limit=180)
             db.add(
                 MemoryEvidenceLink(
                     memory_kind="project_story_memory",
@@ -300,22 +301,6 @@ class StoryMemoryService:
         if not isinstance(value, str):
             return ""
         return " ".join(value.split()).strip().lower()
-
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        cleaned = " ".join(value.split()).strip()
-        return cleaned or None
-
-    def _clip_text(self, value: str | None, *, limit: int = 160) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
 
 
 story_memory_service = StoryMemoryService()

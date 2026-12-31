@@ -209,41 +209,20 @@ async def send_character_chat_message(
 
         accumulated = ""
         try:
-            if provider == "anthropic":
-                from anthropic import AsyncAnthropic
-                client = ai_service.get_anthropic_client(api_key, base_url)
-                # Anthropic: system separate, messages without system
-                anthropic_messages = [m for m in llm_messages if m["role"] != "system"]
-                async with client.messages.stream(
-                    model=model_id,
-                    system=system_prompt,
-                    messages=anthropic_messages,
-                    temperature=0.85,
-                    max_tokens=2048,
-                ) as stream:
-                    async for text_chunk in stream.text_stream:
-                        if text_chunk:
-                            accumulated += text_chunk
-                            yield _sse("text", {"content": text_chunk})
-            else:
-                client = ai_service.get_openai_client(api_key, base_url)
-                stream = await client.chat.completions.create(
-                    model=model_id,
-                    messages=llm_messages,
-                    temperature=0.85,
-                    max_tokens=2048,
-                    stream=True,
-                )
-                async for chunk in stream:
-                    choices = getattr(chunk, "choices", None) or []
-                    for choice in choices:
-                        delta = getattr(choice, "delta", None)
-                        if delta is None:
-                            continue
-                        content = getattr(delta, "content", None)
-                        if isinstance(content, str) and content:
-                            accumulated += content
-                            yield _sse("text", {"content": content})
+            from app.services.llm_providers import get_provider
+            provider_id = provider if provider not in ("openai_compatible", "custom") else "openai"
+            p = get_provider(provider_id)
+            async for text_chunk in p.generate_stream(
+                api_key=api_key,
+                base_url=base_url,
+                model=model_id,
+                messages=llm_messages,
+                temperature=0.85,
+                max_tokens=2048,
+            ):
+                if text_chunk:
+                    accumulated += text_chunk
+                    yield _sse("text", {"content": text_chunk})
 
         except Exception as exc:
             yield _sse("error", {"error": str(exc)})

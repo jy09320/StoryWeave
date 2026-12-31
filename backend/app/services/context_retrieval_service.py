@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import OrderedDict
 from collections.abc import Iterable
@@ -9,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, ChapterMemory, DocumentChunk, ProjectStoryMemory, StoryEntity, StoryEvent, StoryOpenLoop, StoryRelation
+from app.services.text_utils import clip_text
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{1,8}")
 _STOP_WORDS = {
@@ -79,6 +81,38 @@ class ContextRetrievalService:
         "open_loop": 1.5,
     }
 
+    async def retrieve_graph_evidence_only(
+        self,
+        db: AsyncSession,
+        *,
+        project_id: str,
+        chapter: Chapter | None,
+        text: str,
+        instruction: str,
+        recent_memories: list[ChapterMemory] | None = None,
+        story_memory: ProjectStoryMemory | None = None,
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Retrieve graph evidence only (entities, events, relations, open_loops).
+
+        This method is designed to run concurrently with the Planner since
+        graph evidence does NOT depend on Planner output.
+        """
+        query_terms = self._build_query_terms(
+            chapter=chapter,
+            text=text,
+            instruction=instruction,
+            recent_memories=recent_memories or [],
+            story_memory=story_memory,
+        )
+        return await self._retrieve_graph_evidence(
+            db,
+            project_id=project_id,
+            chapter=chapter,
+            query_terms=query_terms,
+            limit=max(3, min(limit, 6)),
+        )
+
     async def retrieve_for_generation(
         self,
         db: AsyncSession,
@@ -90,6 +124,7 @@ class ContextRetrievalService:
         recent_memories: list[ChapterMemory] | None = None,
         story_memory: ProjectStoryMemory | None = None,
         limit: int = 8,
+        skip_graph_evidence: bool = False,
     ) -> dict[str, Any]:
         query_terms = self._build_query_terms(
             chapter=chapter,
@@ -106,13 +141,16 @@ class ContextRetrievalService:
             query_terms=query_terms,
             limit=max(limit, 1),
         )
-        graph_evidence = await self._retrieve_graph_evidence(
-            db,
-            project_id=project_id,
-            chapter=chapter,
-            query_terms=query_terms,
-            limit=max(3, min(limit, 6)),
-        )
+        if skip_graph_evidence:
+            graph_evidence: list[dict[str, Any]] = []
+        else:
+            graph_evidence = await self._retrieve_graph_evidence(
+                db,
+                project_id=project_id,
+                chapter=chapter,
+                query_terms=query_terms,
+                limit=max(3, min(limit, 6)),
+            )
         source = "document_chunks"
 
         if not ranked_chunks:
@@ -244,7 +282,7 @@ class ContextRetrievalService:
                     "chunk_index": chunk_index,
                     "scene_label": item.title,
                     "content": content,
-                    "content_short": self._clip_text(content, limit=180),
+                    "content_short": clip_text(content, limit=180),
                     "characters": [],
                     "tags": ["fallback"],
                     "start_offset": None,
@@ -274,12 +312,41 @@ class ContextRetrievalService:
         graph_terms = self._build_graph_query_terms(query_terms)
         if not graph_terms:
             return []
-        evidence: list[dict[str, Any]] = []
 
+        # --- Build all 4 statements upfront ---
         entity_stmt = select(StoryEntity).where(StoryEntity.project_id == project_id)
         if current_order is not None:
             entity_stmt = entity_stmt.where(StoryEntity.last_seen_chapter_order <= current_order)
-        entity_result = await db.execute(entity_stmt)
+
+        event_stmt = select(StoryEvent).where(StoryEvent.project_id == project_id)
+        if current_order is not None:
+            event_stmt = event_stmt.where(StoryEvent.chapter_order <= current_order)
+
+        relation_stmt = select(StoryRelation).where(StoryRelation.project_id == project_id)
+        if current_order is not None:
+            relation_stmt = relation_stmt.where(StoryRelation.chapter_order <= current_order)
+
+        loop_stmt = select(StoryOpenLoop).where(StoryOpenLoop.project_id == project_id)
+        if current_order is not None:
+            loop_stmt = loop_stmt.where(StoryOpenLoop.last_seen_chapter_order <= current_order)
+
+        # --- Execute all 4 queries concurrently ---
+        # NOTE: asyncio.gather uses fail-fast semantics by default (no
+        # return_exceptions=True).  If any one of the four queries raises, the
+        # exception propagates immediately and the remaining tasks are
+        # cancelled.  This is intentional — partial graph evidence could
+        # silently omit critical context, so it is safer to let the caller
+        # handle the error.
+        entity_result, event_result, relation_result, loop_result = await asyncio.gather(
+            db.execute(entity_stmt),
+            db.execute(event_stmt),
+            db.execute(relation_stmt),
+            db.execute(loop_stmt),
+        )
+
+        # --- Score results sequentially (pure in-memory) ---
+        evidence: list[dict[str, Any]] = []
+
         for item in entity_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -305,10 +372,6 @@ class ContextRetrievalService:
                 }
             )
 
-        event_stmt = select(StoryEvent).where(StoryEvent.project_id == project_id)
-        if current_order is not None:
-            event_stmt = event_stmt.where(StoryEvent.chapter_order <= current_order)
-        event_result = await db.execute(event_stmt)
         for item in event_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -334,10 +397,6 @@ class ContextRetrievalService:
                 }
             )
 
-        relation_stmt = select(StoryRelation).where(StoryRelation.project_id == project_id)
-        if current_order is not None:
-            relation_stmt = relation_stmt.where(StoryRelation.chapter_order <= current_order)
-        relation_result = await db.execute(relation_stmt)
         for item in relation_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -363,10 +422,6 @@ class ContextRetrievalService:
                 }
             )
 
-        loop_stmt = select(StoryOpenLoop).where(StoryOpenLoop.project_id == project_id)
-        if current_order is not None:
-            loop_stmt = loop_stmt.where(StoryOpenLoop.last_seen_chapter_order <= current_order)
-        loop_result = await db.execute(loop_stmt)
         for item in loop_result.scalars().all():
             score, matched_terms, reasons = self._score_graph_text(
                 query_terms=graph_terms,
@@ -675,16 +730,6 @@ class ContextRetrievalService:
             if cleaned and cleaned not in ordered:
                 ordered[cleaned] = None
         return list(ordered.keys())
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
 
 
 context_retrieval_service = ContextRetrievalService()

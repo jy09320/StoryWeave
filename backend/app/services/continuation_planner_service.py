@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import Chapter, ChapterMemory, Project, ProjectStoryMemory
 from app.services.ai_service import ai_service
+from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 
 logger = logging.getLogger(__name__)
 
@@ -55,14 +56,28 @@ class ContinuationPlannerService:
             return default_plan
 
         try:
+            # Resolve planner model config from router if available
+            router = request.get("router")
+            if router:
+                planner_config = router.resolve("planner")
+                provider = planner_config.provider or request.get("model_provider")
+                model = planner_config.model_id or request.get("model_id")
+                temp = planner_config.temperature if planner_config.temperature is not None else 0.2
+                max_tok = planner_config.max_tokens or 900
+            else:
+                provider = request.get("model_provider")
+                model = request.get("model_id")
+                temp = 0.2
+                max_tok = 900
+
             raw = await ai_service.generate_plain_text(
                 db,
                 text=prompt,
                 instruction=_PLANNER_SYSTEM_PROMPT,
-                model_provider=request.get("model_provider"),
-                model_id=request.get("model_id"),
-                temperature=0.2,
-                max_tokens=900,
+                model_provider=provider,
+                model_id=model,
+                temperature=temp,
+                max_tokens=max_tok,
                 owner_id=request.get("owner_id"),
             )
         except Exception as exc:
@@ -88,15 +103,15 @@ class ContinuationPlannerService:
         chapter: Chapter | None = loaded_context.get("chapter")
         previous_chapter: Chapter | None = loaded_context.get("previous_chapter")
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
-        story_memory: ProjectStoryMemory | None = self._select_effective_story_memory(
+        story_memory: ProjectStoryMemory | None = select_effective_story_memory(
             loaded_context.get("story_memory"),
             chapter=chapter,
             previous_chapter=previous_chapter,
         )
 
-        user_instruction = self._clip_text(request.get("user_instruction"), limit=240) or "继续写下去"
-        user_text = self._clip_text(request.get("user_text"), limit=240)
-        chapter_title = self._safe_text(chapter.title if chapter else None)
+        user_instruction = clip_text(request.get("user_instruction"), limit=240) or "继续写下去"
+        user_text = clip_text(request.get("user_text"), limit=240)
+        chapter_title = safe_text(chapter.title if chapter else None)
         chapter_completion_requested = self._is_chapter_completion_request(user_instruction)
         previous_chapter_tail = self._extract_chapter_tail(previous_chapter, source_limit=600, clip_limit=300)
         current_chapter_tail = self._extract_chapter_tail(chapter, source_limit=600, clip_limit=300)
@@ -109,7 +124,7 @@ class ContinuationPlannerService:
         if current_tail_drifted:
             current_chapter_tail = None
 
-        continuation_point = self._clip_text(
+        continuation_point = clip_text(
             self._pick_text(
                 current_chapter_tail,
                 user_text,
@@ -133,12 +148,12 @@ class ContinuationPlannerService:
 
         for memory in recent_memories[:2]:
             for item in memory.open_loops[:2]:
-                description = self._clip_text(self._pick_from_dict(item, "description", "label"), limit=80)
+                description = clip_text(self._pick_from_dict(item, "description", "label"), limit=80)
                 if self._is_useful_hint(description) and description not in memory_open_loop_candidates:
                     memory_open_loop_candidates.append(description)
 
             for item in memory.character_state_changes[:2]:
-                description = self._clip_text(
+                description = clip_text(
                     self._pick_from_dict(item, "after", "reason", "character_id_or_name"),
                     limit=80,
                 )
@@ -147,13 +162,13 @@ class ContinuationPlannerService:
 
             if not current_chapter_tail:
                 for item in memory.timeline_markers[:2]:
-                    description = self._clip_text(
+                    description = clip_text(
                         " / ".join(
                             piece
                             for piece in [
-                                self._safe_text(item.get("time")),
-                                self._safe_text(item.get("location")),
-                                self._safe_text(item.get("scene")),
+                                safe_text(item.get("time")),
+                                safe_text(item.get("location")),
+                                safe_text(item.get("scene")),
                             ]
                             if piece
                         ),
@@ -164,19 +179,19 @@ class ContinuationPlannerService:
 
         if story_memory is not None:
             for item in story_memory.active_conflicts[:3]:
-                description = self._clip_text(self._pick_from_dict(item, "description", "label"), limit=80)
+                description = clip_text(self._pick_from_dict(item, "description", "label"), limit=80)
                 if self._is_useful_hint(description) and description not in story_open_loop_candidates:
                     story_open_loop_candidates.append(description)
 
             if not current_chapter_tail:
                 for item in story_memory.timeline_constraints[:3]:
-                    description = self._clip_text(
+                    description = clip_text(
                         " / ".join(
                             piece
                             for piece in [
-                                self._safe_text(item.get("time")),
-                                self._safe_text(item.get("location")),
-                                self._safe_text(item.get("scene")),
+                                safe_text(item.get("time")),
+                                safe_text(item.get("location")),
+                                safe_text(item.get("scene")),
                             ]
                             if piece
                         ),
@@ -264,7 +279,7 @@ class ContinuationPlannerService:
         chapter: Chapter | None = loaded_context.get("chapter")
         recent_memories: list[ChapterMemory] = loaded_context.get("recent_memories") or []
         previous_chapter: Chapter | None = loaded_context.get("previous_chapter")
-        story_memory: ProjectStoryMemory | None = self._select_effective_story_memory(
+        story_memory: ProjectStoryMemory | None = select_effective_story_memory(
             loaded_context.get("story_memory"),
             chapter=chapter,
             previous_chapter=previous_chapter,
@@ -274,7 +289,7 @@ class ContinuationPlannerService:
             f"项目标题：{project.title}" if project else "",
             f"当前章节：{chapter.title}" if chapter else "",
             f"用户指令：{request.get('user_instruction') or ''}",
-            f"用户输入：{self._clip_text(request.get('user_text'), limit=1600) or ''}",
+            f"用户输入：{clip_text(request.get('user_text'), limit=1600) or ''}",
         ]
         if self._is_chapter_completion_request(request.get("user_instruction")):
             parts.append("额外要求：用户这次不是只要续一点，而是要写到本章结束，请把“本章收束”当成硬目标。")
@@ -282,13 +297,13 @@ class ContinuationPlannerService:
         if chapter_tail:
             parts.append(f"当前章节已写尾部：{chapter_tail}")
         if chapter and chapter.summary:
-            parts.append(f"章节摘要：{self._clip_text(chapter.summary, limit=400)}")
+            parts.append(f"章节摘要：{clip_text(chapter.summary, limit=400)}")
         if story_memory and story_memory.global_plot_summary:
-            parts.append(f"长期主线记忆：{self._clip_text(story_memory.global_plot_summary, limit=500)}")
+            parts.append(f"长期主线记忆：{clip_text(story_memory.global_plot_summary, limit=500)}")
         if recent_memories:
             memory_lines: list[str] = []
             for index, memory in enumerate(recent_memories[:3], start=1):
-                summary = self._clip_text(memory.summary_short or memory.summary_long, limit=180)
+                summary = clip_text(memory.summary_short or memory.summary_long, limit=180)
                 if summary:
                     memory_lines.append(f"{index}. {summary}")
             if memory_lines:
@@ -299,8 +314,8 @@ class ContinuationPlannerService:
 
     def _normalize_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {
-            "scene_continuation_point": self._safe_text(payload.get("scene_continuation_point")),
-            "writing_goal": self._safe_text(payload.get("writing_goal")),
+            "scene_continuation_point": safe_text(payload.get("scene_continuation_point")),
+            "writing_goal": safe_text(payload.get("writing_goal")),
             "must_include": self._normalize_string_list(payload.get("must_include"), limit=6),
             "must_avoid": self._normalize_string_list(payload.get("must_avoid"), limit=6),
             "relevant_open_loops": self._normalize_string_list(payload.get("relevant_open_loops"), limit=6),
@@ -313,7 +328,7 @@ class ContinuationPlannerService:
 
     def _merge_with_default(self, *, default_plan: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
         merged = dict(default_plan)
-        anchor_text = self._safe_text((default_plan.get("metadata") or {}).get("anchor_text"))
+        anchor_text = safe_text((default_plan.get("metadata") or {}).get("anchor_text"))
         for key, value in plan.items():
             if key == "metadata":
                 continue
@@ -350,7 +365,7 @@ class ContinuationPlannerService:
         scored: list[tuple[int, int, str]] = []
         seen: set[str] = set()
         for index, item in enumerate(candidates):
-            cleaned = self._safe_text(item)
+            cleaned = safe_text(item)
             if not cleaned or cleaned in seen:
                 continue
             seen.add(cleaned)
@@ -360,7 +375,7 @@ class ContinuationPlannerService:
             scored.append((overlap, -index, cleaned))
 
         if not scored and not current_chapter_tail:
-            return [item for item in candidates if self._safe_text(item)][:limit]
+            return [item for item in candidates if safe_text(item)][:limit]
 
         scored.sort(reverse=True)
         return [item for _overlap, _index, item in scored[:limit]]
@@ -410,7 +425,7 @@ class ContinuationPlannerService:
         return len(overlap) >= 2 or bool(overlap and len(anchor_text) < 80)
 
     def _is_chapter_completion_request(self, instruction: object) -> bool:
-        cleaned = self._safe_text(instruction) or ""
+        cleaned = safe_text(instruction) or ""
         if not cleaned:
             return False
         markers = ("写到本章完", "写到本章结束", "本章完", "本章结束", "收住本章", "收束本章", "把这章写完", "写完整章", "写完这一章", "写完本章", "续写完本章", "完成本章", "写到章末", "写到结尾")
@@ -471,27 +486,10 @@ class ContinuationPlannerService:
     def _extract_chapter_tail(self, chapter: Chapter | None, *, source_limit: int, clip_limit: int) -> str | None:
         if chapter is None:
             return None
-        source = self._safe_text(chapter.plain_text) or self._safe_text(self._strip_html(chapter.content))
+        source = safe_text(chapter.plain_text) or safe_text(self._strip_html(chapter.content))
         if not source:
             return None
-        return self._clip_text(source[-source_limit:], limit=clip_limit)
-
-    def _select_effective_story_memory(
-        self,
-        story_memory: ProjectStoryMemory | None,
-        *,
-        chapter: Chapter | None,
-        previous_chapter: Chapter | None,
-    ) -> ProjectStoryMemory | None:
-        if story_memory is None or chapter is None:
-            return story_memory
-        updated_from = self._safe_text(getattr(story_memory, "updated_from_chapter_id", None))
-        if not updated_from:
-            return story_memory
-        allowed = {chapter.id}
-        if previous_chapter is not None:
-            allowed.add(previous_chapter.id)
-        return story_memory if updated_from in allowed else None
+        return clip_text(source[-source_limit:], limit=clip_limit)
 
     def _should_demote_current_tail(
         self,
@@ -501,8 +499,8 @@ class ContinuationPlannerService:
         current_chapter_tail: str | None,
         previous_chapter_tail: str | None,
     ) -> bool:
-        current_tail = self._safe_text(current_chapter_tail)
-        previous_tail = self._safe_text(previous_chapter_tail)
+        current_tail = safe_text(current_chapter_tail)
+        previous_tail = safe_text(previous_chapter_tail)
         if not current_tail or not previous_tail:
             return False
 
@@ -528,12 +526,6 @@ class ContinuationPlannerService:
             return True
         return False
 
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        cleaned = " ".join(value.split()).strip()
-        return cleaned or None
-
     def _extract_terms(self, value: str) -> set[str]:
         terms: set[str] = set()
         for token in re.findall(r"[\u4e00-\u9fff]+|[A-Za-z0-9]+", value.lower()):
@@ -555,17 +547,7 @@ class ContinuationPlannerService:
         if not isinstance(value, str):
             return None
         stripped = re.sub(r"<[^>]+>", " ", value)
-        return self._safe_text(stripped)
-
-    def _clip_text(self, value: str | None, *, limit: int) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
+        return safe_text(stripped)
 
 
 continuation_planner_service = ContinuationPlannerService()

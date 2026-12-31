@@ -293,6 +293,33 @@ export interface AIGeneratePayload {
   model_id?: string | null
   temperature?: number
   max_tokens?: number
+  revision_mode?: 'auto' | 'polish' | 'rewrite' | 'rework' | 'anti-detect' | 'spot-fix'
+  routing_profile?: string
+  step_overrides?: StepModelOverrides
+}
+
+export interface ModelCard {
+  id: string
+  display_name: string
+  provider: string
+  max_output: number
+  context_window: number
+  temperature: number | null
+  temperature_range: [number, number]
+  capabilities: string[]
+  status: string
+}
+
+export interface ProviderPreset {
+  id: string
+  label: string
+  base_url: string
+  api_format: string
+  temperature_range: [number, number]
+  default_temperature: number
+  writing_temperature: number
+  temperature_hint: string
+  requires_api_key: boolean
 }
 
 export interface AIContextPreviewSection {
@@ -354,18 +381,59 @@ export interface AIContinuationIssue {
 export interface AIContinuationReport {
   severity: 'low' | 'medium' | 'high' | string
   summary: string
+  overall_score?: number
   timeline_conflicts: AIContinuationIssue[]
   character_conflicts: AIContinuationIssue[]
   world_rule_conflicts: AIContinuationIssue[]
   knowledge_boundary_conflicts: AIContinuationIssue[]
   open_loop_misalignment: AIContinuationIssue[]
+  style_violations?: AIContinuationIssue[]
+  ai_tell_issues?: AITellIssue[]
   evidence?: unknown[]
   check_status?: 'completed' | 'skipped' | 'failed' | string
+}
+
+export interface AITellIssue {
+  severity: 'warning' | 'info'
+  category: string
+  description: string
+  suggestion: string
+}
+
+export interface AIGCDetectionResult {
+  ai_score: number
+  verdict: 'likely_human' | 'uncertain' | 'likely_ai'
+  features: Record<string, number>
+  summary: string
+}
+
+export interface RevisionInfo {
+  revision_applied: boolean
+  revision_rejected?: boolean
+  classification?: string
+  mode?: string
+  original_score?: number
+  revised_score?: number
+  fixed_issues?: string[]
+}
+
+export interface AIContinuationSubmitResponse {
+  request_id: string
+  status: 'processing' | 'queued'
+}
+
+export interface AIContinuationPollResponse {
+  request_id: string
+  status: 'processing' | 'running' | 'succeeded' | 'failed'
+  stage?: string
+  error?: string
 }
 
 export interface AIContinuationGenerateResponse {
   final_content: string
   continuity_report: AIContinuationReport
+  aigc_detection?: AIGCDetectionResult | null
+  revision_info?: RevisionInfo | null
   warnings: string[]
   fallbacks: string[]
   trace: AIContinuationTraceStep[]
@@ -635,4 +703,92 @@ export interface CharacterChatRequest {
   message: string
   project_id?: string | null
   model_id?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Doctor diagnostics
+// ---------------------------------------------------------------------------
+
+export interface DoctorCheck {
+  name: string
+  status: 'ok' | 'warning' | 'error'
+  message: string
+  detail?: string | null
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[]
+  overall: 'ok' | 'warning' | 'error'
+  recommendations: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Routing profiles
+// ---------------------------------------------------------------------------
+
+export interface RoutingProfileStep {
+  model_id?: string
+}
+
+export interface RoutingProfile {
+  description: string
+  steps: Record<string, RoutingProfileStep>
+}
+
+export interface RoutingProfilesResponse {
+  profiles: Record<string, RoutingProfile>
+}
+
+export interface StepModelOverrides {
+  planner?: { model_id?: string; provider?: string }
+  retriever?: { model_id?: string; provider?: string }
+  writer?: { model_id?: string; provider?: string }
+  checker?: { model_id?: string; provider?: string }
+  reviser?: { model_id?: string; provider?: string }
+  observer?: { model_id?: string; provider?: string }
+}
+
+// ---------------------------------------------------------------------------
+// Unified AI Assistant
+// ---------------------------------------------------------------------------
+
+export interface UnifiedAssistantPayload {
+  message: string
+  session_id?: string
+  file_ids?: string[]
+  model_provider?: string | null
+  model_id?: string | null
+}
+
+export interface ToolCallResult {
+  tool_name: string
+  result: Record<string, unknown>
+  status: 'success' | 'error'
+}
+
+export interface ApplyAction {
+  action_type: 'create_character' | 'update_character' | 'update_world_setting' | 'create_chapters'
+  data: Record<string, unknown>
+  preview: Record<string, unknown>
+}
+
+export interface UnifiedAssistantResponse {
+  reply: string
+  tool_calls: ToolCallResult[]
+  apply_actions: ApplyAction[]
+}
+
+export interface ChapterOutlineItem {
+  title: string
+  summary?: string
+  key_events?: string[]
+}
+
+export interface ApplyChaptersPayload {
+  chapters: ChapterOutlineItem[]
+}
+
+export interface ApplyChaptersResponse {
+  created_chapters: { id: string; title: string }[]
+  errors: string[]
 }

@@ -11,7 +11,13 @@ PROJECT_TYPE_VALUES = {"original", "fanfiction", "acg", "tv_movie"}
 PROJECT_STATUS_VALUES = {"draft", "active", "paused", "completed"}
 PROJECT_CHANNEL_VALUES = {"male", "female", "general"}
 CHAPTER_STATUS_VALUES = {"draft", "writing", "review", "done"}
-AI_PROVIDER_VALUES = {"openai", "anthropic", "openai_compatible"}
+AI_PROVIDER_VALUES = {
+    "openai", "anthropic", "openai_compatible",
+    "deepseek", "moonshot", "zhipu", "bailian", "minimax",
+    "siliconflow", "openrouter", "ollama", "google", "mistral",
+    "groq", "together", "fireworks", "baidu", "spark",
+    "azure", "ppio", "cohere", "replicate", "cloudflare", "xai",
+}
 
 
 def normalize_optional_text(value: str | None) -> str | None:
@@ -783,6 +789,7 @@ class AIRuntimeConfigResponse(ORMResponseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AIRuntimeSettingResponse(ORMResponseModel):
@@ -792,6 +799,7 @@ class AIRuntimeSettingResponse(ORMResponseModel):
     api_key_masked: str | None
     source: str
     updated_at: datetime | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AIRuntimeConfigListResponse(BaseModel):
@@ -843,6 +851,7 @@ class AIGenerateRequest(BaseModel):
     model_id: str | None = None
     temperature: float = 0.8
     max_tokens: int = 2000
+    revision_mode: str | None = None  # auto|polish|rewrite|rework|anti-detect|spot-fix
 
 
 class AIContextPreviewSectionResponse(BaseModel):
@@ -883,6 +892,9 @@ class AIRetrievalPreviewResponse(BaseModel):
 class AIContinuationGenerateResponse(BaseModel):
     final_content: str
     continuity_report: dict[str, Any] = Field(default_factory=dict)
+    aigc_detection: dict[str, Any] | None = None
+    revision_applied: bool = False
+    revision_info: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
     fallbacks: list[str] = Field(default_factory=list)
     trace: list[dict[str, Any]] = Field(default_factory=list)

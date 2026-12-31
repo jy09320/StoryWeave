@@ -1,4 +1,6 @@
 """Schemas for project asset AI endpoints (file upload, analyze, apply)."""
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -88,4 +90,53 @@ class CharacterApplyRequest(BaseModel):
 
 class CharacterApplyResponse(BaseModel):
     applied: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Chapter outline (unified assistant)
+# ---------------------------------------------------------------------------
+
+class ChapterOutlineItem(BaseModel):
+    title: str = Field(max_length=200)
+    summary: str = ""
+    key_events: list[str] = Field(default_factory=list)
+
+
+class ChapterOutlineResult(BaseModel):
+    chapters: list[ChapterOutlineItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Unified assistant
+# ---------------------------------------------------------------------------
+
+class UnifiedAssistantRequest(BaseModel):
+    message: str = Field(max_length=8000)
+    session_id: str | None = None
+    file_ids: list[str] = Field(default_factory=list)
+    model_provider: str | None = None
+    model_id: str | None = None
+
+class ToolCallResult(BaseModel):
+    tool_name: str
+    result: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["success", "error"] = "success"
+
+class ApplyAction(BaseModel):
+    action_type: str  # "create_character" | "update_character" | "update_world_setting" | "create_chapters"
+    data: dict[str, Any] = Field(default_factory=dict)
+    preview: dict[str, Any] = Field(default_factory=dict)
+
+class UnifiedAssistantResponse(BaseModel):
+    reply: str
+    tool_calls: list[ToolCallResult] = Field(default_factory=list)
+    apply_actions: list[ApplyAction] = Field(default_factory=list)
+
+class ApplyChaptersRequest(BaseModel):
+    chapters: list[ChapterOutlineItem] = Field(max_length=50)
+
+class ApplyChaptersResponse(BaseModel):
+    created_chapters: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

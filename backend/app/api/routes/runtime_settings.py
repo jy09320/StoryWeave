@@ -22,7 +22,16 @@ from app.schemas.project import (
     AIModelOptionResponse,
 )
 from app.services.ai_service import ai_service
+from app.services.doctor_service import run_doctor
+from app.services.model_cards import (
+    get_provider_preset,
+    list_all_services,
+    list_models_for_service,
+    lookup_model,
+    validate_model_provider_match,
+)
 from app.services.runtime_ai_config import mask_api_key, runtime_ai_config_service
+from app.services.step_model_router import get_routing_profiles
 
 router = APIRouter()
 
@@ -39,7 +48,7 @@ def _capability_unsupported(summary: str, detail: str | None = None) -> AIRuntim
     return AIRuntimeCapabilityItemResponse(status="unsupported", summary=summary, detail=detail)
 
 
-def _config_to_response(config) -> AIRuntimeConfigResponse:
+def _config_to_response(config, warnings: list[str] | None = None) -> AIRuntimeConfigResponse:
     return AIRuntimeConfigResponse(
         id=config.id,
         name=config.name,
@@ -50,7 +59,16 @@ def _config_to_response(config) -> AIRuntimeConfigResponse:
         is_active=config.is_active,
         created_at=config.created_at,
         updated_at=config.updated_at,
+        warnings=warnings or [],
     )
+
+
+def _model_provider_warning(model_id: str | None, provider: str | None) -> list[str]:
+    """Return list of warning messages if model doesn't belong to provider."""
+    if not model_id or not provider:
+        return []
+    is_valid, msg = validate_model_provider_match(model_id, provider)
+    return [msg] if not is_valid else []
 
 
 @router.get("/runtime-settings", response_model=AIRuntimeSettingResponse)
@@ -83,6 +101,7 @@ async def update_ai_runtime_settings(
         base_url=data.base_url,
         api_key=data.api_key,
     )
+    warnings = _model_provider_warning(data.model_id, data.provider)
     return AIRuntimeSettingResponse(
         provider=saved.provider,
         model_id=saved.model_id,
@@ -90,6 +109,7 @@ async def update_ai_runtime_settings(
         api_key_masked=mask_api_key(saved.api_key),
         source="database",
         updated_at=saved.updated_at,
+        warnings=warnings,
     )
 
 
@@ -119,7 +139,8 @@ async def create_ai_runtime_config(
         base_url=data.base_url,
         api_key=data.api_key,
     )
-    return _config_to_response(config)
+    warnings = _model_provider_warning(data.model_id, data.provider)
+    return _config_to_response(config, warnings)
 
 
 @router.put("/runtime-settings/configs/{config_id}", response_model=AIRuntimeConfigResponse)
@@ -141,7 +162,11 @@ async def update_ai_runtime_config(
     )
     if not config:
         raise HTTPException(status_code=404, detail="Config not found")
-    return _config_to_response(config)
+    # Use submitted values if provided, otherwise fall back to saved config values
+    check_provider = data.provider or config.provider
+    check_model_id = data.model_id or config.model_id
+    warnings = _model_provider_warning(check_model_id, check_provider)
+    return _config_to_response(config, warnings)
 
 
 @router.delete("/runtime-settings/configs/{config_id}")
@@ -208,6 +233,120 @@ async def list_ai_runtime_models(
         key=lambda item: item.id,
     )
     return AIModelListResponse(provider=provider, source="remote", models=items)
+
+
+@router.get("/runtime-settings/model-cards")
+async def list_model_cards(service: str | None = None):
+    """List model cards. If service is provided, filter by provider."""
+    if service:
+        cards = list_models_for_service(service)
+    else:
+        from app.services.model_cards import MODEL_CARDS
+        cards = [c for c in MODEL_CARDS.values() if c.status == "active"]
+    return {
+        "models": [
+            {
+                "id": c.id,
+                "display_name": c.display_label,
+                "provider": c.provider,
+                "max_output": c.max_output,
+                "context_window": c.context_window,
+                "temperature": c.temperature,
+                "temperature_range": list(c.temperature_range),
+                "capabilities": list(c.capabilities),
+                "status": c.status,
+            }
+            for c in cards
+        ]
+    }
+
+
+@router.get("/runtime-settings/model-cards/{model_id}")
+async def get_model_card(model_id: str, service: str | None = None):
+    """Get a specific model card by ID."""
+    card = lookup_model(model_id, service)
+    if not card:
+        raise HTTPException(status_code=404, detail=f"Model card not found: {model_id}")
+    preset = get_provider_preset(card.provider)
+    return {
+        "id": card.id,
+        "display_name": card.display_label,
+        "provider": card.provider,
+        "max_output": card.max_output,
+        "context_window": card.context_window,
+        "temperature": card.temperature,
+        "temperature_range": list(card.temperature_range),
+        "capabilities": list(card.capabilities),
+        "status": card.status,
+        "provider_preset": {
+            "id": preset.id,
+            "label": preset.label,
+            "base_url": preset.base_url,
+            "temperature_range": list(preset.temperature_range),
+            "default_temperature": preset.default_temperature,
+            "writing_temperature": preset.writing_temperature,
+            "temperature_hint": preset.temperature_hint,
+        } if preset else None,
+    }
+
+
+@router.get("/runtime-settings/providers")
+async def list_providers():
+    """List all provider presets with their configurations."""
+    presets = list_all_services()
+    return {
+        "providers": [
+            {
+                "id": p.id,
+                "label": p.label,
+                "base_url": p.base_url,
+                "api_format": p.api_format,
+                "temperature_range": list(p.temperature_range),
+                "default_temperature": p.default_temperature,
+                "writing_temperature": p.writing_temperature,
+                "temperature_hint": p.temperature_hint,
+                "requires_api_key": p.requires_api_key,
+            }
+            for p in presets
+        ]
+    }
+
+
+@router.post("/runtime-settings/doctor")
+async def run_doctor_diagnostics(
+    config_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Run comprehensive API diagnostics."""
+    if config_id:
+        config_obj = await runtime_ai_config_service.get_config_by_id(db, config_id, current_user.id)
+        if not config_obj:
+            raise HTTPException(status_code=404, detail="Config not found")
+        provider = config_obj.provider
+        model_id = config_obj.model_id
+        base_url = config_obj.base_url
+        api_key = config_obj.api_key
+    else:
+        config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
+        provider = str(config["provider"] or "openai")
+        model_id = str(config["model_id"] or "gpt-4o")
+        base_url = config["base_url"]
+        api_key = config["api_key"]
+
+    result = await run_doctor(
+        provider=provider,
+        model_id=model_id,
+        base_url=str(base_url) if base_url else None,
+        api_key=str(api_key) if api_key else None,
+    )
+    return result
+
+
+@router.get("/runtime-settings/routing-profiles")
+async def list_routing_profiles():
+    """List available per-step routing profiles."""
+    return {"profiles": get_routing_profiles()}
 
 
 @router.post("/runtime-settings/capabilities/check", response_model=AIRuntimeCapabilityCheckResponse)

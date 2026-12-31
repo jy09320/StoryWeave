@@ -10,11 +10,14 @@ node_modules/
 deploy/production/.env
 
 # Claude Code
-.claude/settings.json
-.claude/settings.local.json
-.claude/skills/
+.claude/
 .agents/
 skills-lock.json
 
 # Pitch (local preview only)
 docs/pitch/
+
+# Test artifacts
+*.db
+backend/tests/pipeline_result.json
+backend/tests/req_body.json

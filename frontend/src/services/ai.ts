@@ -5,7 +5,15 @@ import type {
   AIContinuationGenerateResponse,
   AIContinuationTraceStep,
   AIRetrievalPreviewResponse,
+  ModelCard,
+  ProviderPreset,
   StoryQAResponse,
+  DoctorReport,
+  RoutingProfilesResponse,
+  UnifiedAssistantPayload,
+  UnifiedAssistantResponse,
+  ApplyChaptersPayload,
+  ApplyChaptersResponse,
 } from '@/types/api'
 import { apiClient } from '@/lib/api-client'
 
@@ -93,11 +101,41 @@ export async function getAIRetrievalPreview(payload: AIGeneratePayload) {
   return data
 }
 
-export async function generateWithContinuationPipeline(payload: AIGeneratePayload) {
-  const { data } = await apiClient.post<AIContinuationGenerateResponse>('/ai/continuation/generate', payload, {
-    timeout: 300_000,
-  })
-  return data
+export async function generateWithContinuationPipeline(
+  payload: AIGeneratePayload,
+  options?: { onStage?: (stage: string) => void; signal?: AbortSignal },
+): Promise<AIContinuationGenerateResponse> {
+  // Step 1: Submit job (fire-and-forget, returns 202)
+  const { data: submitData } = await apiClient.post<{ request_id: string; status: string }>(
+    '/ai/continuation/generate',
+    payload,
+  )
+  const { request_id } = submitData
+
+  // Step 2: Poll for result
+  const pollInterval = 5000 // 5s
+  const maxPolls = 180 // 15 min max
+  for (let i = 0; i < maxPolls; i++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+
+    const { data: resultData, status } = await apiClient.get<AIContinuationGenerateResponse>(
+      `/ai/continuation/result/${request_id}`,
+    )
+
+    if (status === 200) {
+      return resultData
+    }
+
+    // Still processing (202)
+    const stageData = resultData as unknown as { stage?: string }
+    options?.onStage?.(stageData.stage ?? 'processing')
+
+    await new Promise((resolve) => setTimeout(resolve, pollInterval))
+  }
+
+  throw new Error('Pipeline 生成超时（15分钟）')
 }
 
 export async function streamContinuationPipeline(
@@ -109,7 +147,7 @@ export async function streamContinuationPipeline(
   },
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ) {
-  const timeoutMs = options?.timeoutMs ?? 300_000
+  const timeoutMs = options?.timeoutMs ?? 900_000 // 15 min for slow models like deepseek-r1
   const timeoutController = createTimeoutController(timeoutMs, options?.signal)
 
   try {
@@ -177,7 +215,7 @@ export async function streamContinuationPipeline(
 
 export async function debugContinuationPipeline(payload: AIGeneratePayload) {
   const { data } = await apiClient.post<AIContinuationDebugResponse>('/ai/continuation/debug', payload, {
-    timeout: 300_000,
+    timeout: 90_000,
   })
   return data
 }
@@ -227,6 +265,17 @@ export async function activateAIRuntimeConfig(configId: string) {
   return data
 }
 
+export async function runDoctor(configId?: string): Promise<DoctorReport> {
+  const params = configId ? { config_id: configId } : undefined
+  const { data } = await apiClient.post<DoctorReport>('/ai/runtime-settings/doctor', {}, { params, timeout: 60_000 })
+  return data
+}
+
+export async function listRoutingProfiles(): Promise<RoutingProfilesResponse> {
+  const { data } = await apiClient.get<RoutingProfilesResponse>('/ai/runtime-settings/routing-profiles')
+  return data
+}
+
 function buildAuthHeaders() {
   return {
     'Content-Type': 'application/json',
@@ -268,6 +317,30 @@ export async function askStoryQA(payload: {
   return data
 }
 
+// -- Unified AI Assistant --
+
+export async function sendUnifiedAssistantMessage(
+  projectId: string,
+  payload: UnifiedAssistantPayload,
+): Promise<UnifiedAssistantResponse> {
+  const { data } = await apiClient.post<UnifiedAssistantResponse>(
+    `/projects/${projectId}/ai-assistant/chat`,
+    payload,
+  )
+  return data
+}
+
+export async function applyChapters(
+  projectId: string,
+  payload: ApplyChaptersPayload,
+): Promise<ApplyChaptersResponse> {
+  const { data } = await apiClient.post<ApplyChaptersResponse>(
+    `/projects/${projectId}/ai-assistant/apply-chapters`,
+    payload,
+  )
+  return data
+}
+
 export function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === 'AbortError'
 }
@@ -284,12 +357,41 @@ export function normalizeAIError(error: unknown) {
   return error instanceof Error ? error : new Error('AI 生成失败')
 }
 
+// -- Model Card APIs --
+
+export async function listModelCards(service?: string) {
+  const params = service ? { service } : undefined
+  const { data } = await apiClient.get<{ models: ModelCard[] }>('/ai/runtime-settings/model-cards', { params })
+  return data.models
+}
+
+export async function getModelCard(modelId: string, service?: string) {
+  const params = service ? { service } : undefined
+  const { data } = await apiClient.get<ModelCard & { provider_preset: ProviderPreset | null }>(
+    `/ai/runtime-settings/model-cards/${modelId}`,
+    { params },
+  )
+  return data
+}
+
+export async function listProviders() {
+  const { data } = await apiClient.get<{ providers: ProviderPreset[] }>('/ai/runtime-settings/providers')
+  return data.providers
+}
+
+// -- Doctor Diagnostics --
+
+
 export function getReadableAIErrorMessage(error: unknown, options?: { pipeline?: boolean; debug?: boolean }) {
   if (isAbortError(error) || isStreamAbortedError(error)) {
     return options?.pipeline ? '已停止本次 Pipeline 续写' : '已停止本次 AI 续写'
   }
 
-  const message = error instanceof Error ? error.message : ''
+  // Try to extract backend error detail from axios error response
+  const axiosData = (error as any)?.response?.data?.error?.details
+    ?? (error as any)?.response?.data?.detail
+    ?? (error as any)?.response?.data?.error?.message
+  const message = axiosData || (error instanceof Error ? error.message : '')
   if (/NoneType|attribute 'find'|Pipeline 请求失败/i.test(message)) {
     if (options?.debug) {
       return 'Pipeline 调试失败：上下文数据不完整，请先检查上一章或当前章节正文。'

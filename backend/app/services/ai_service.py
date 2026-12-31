@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 import logging
 import re
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -14,48 +13,20 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.models.project import Chapter, ChapterMemory, Project, ProjectCharacter, ProjectStoryMemory
 from app.services.context_retrieval_service import context_retrieval_service
+from app.services.llm_resilience import (
+    PartialResponseError,
+    stream_with_salvage,
+    with_transient_retry,
+)
+from app.services.llm_error_wrapper import wrap_llm_error
+from app.services.model_cards import clamp_temperature, get_max_output, guess_service_from_base_url
 from app.services.runtime_ai_config import runtime_ai_config_service
+from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 
 logger = logging.getLogger(__name__)
 
 
 class AIService:
-    def __init__(self):
-        self._openai_clients: dict[tuple[str | None, str | None], AsyncOpenAI] = {}
-        self._anthropic_clients: dict[tuple[str | None, str | None], AsyncAnthropic] = {}
-
-    def get_openai_client(self, api_key: str | None, base_url: str | None) -> AsyncOpenAI:
-        cache_key = (api_key, base_url)
-        client = self._openai_clients.get(cache_key)
-        if client is None:
-            client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-            self._openai_clients[cache_key] = client
-        return client
-
-    def get_anthropic_client(self, api_key: str | None, base_url: str | None) -> AsyncAnthropic:
-        cache_key = (api_key, base_url)
-        client = self._anthropic_clients.get(cache_key)
-        if client is None:
-            client = AsyncAnthropic(api_key=api_key, base_url=base_url)
-            self._anthropic_clients[cache_key] = client
-        return client
-
-    def _clip_text(self, value: str | None, limit: int = 400) -> str | None:
-        if value is None:
-            return None
-        normalized = " ".join(value.split())
-        if not normalized:
-            return None
-        if len(normalized) <= limit:
-            return normalized
-        return f"{normalized[:limit].rstrip()}..."
-
-    def _safe_text(self, value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        normalized = " ".join(value.split()).strip()
-        return normalized or None
-
     def _detect_generation_intent(self, instruction: str, text: str) -> str:
         signal = f"{instruction}\n{text}".lower()
 
@@ -102,7 +73,7 @@ class AIService:
         if project.source_work:
             lines.append(f"来源作品：{project.source_work}")
         if project.description:
-            lines.append(f"项目简介：{self._clip_text(project.description, 500)}")
+            lines.append(f"项目简介：{clip_text(project.description, limit=500)}")
         return "\n".join(lines)
 
     def _build_chapter_context_section(self, chapter: Chapter | None, *, include_notes: bool) -> str | None:
@@ -111,9 +82,9 @@ class AIService:
 
         lines = [f"当前章节：{chapter.title}"]
         if chapter.summary:
-            lines.append(f"章节摘要：{self._clip_text(chapter.summary, 500)}")
+            lines.append(f"章节摘要：{clip_text(chapter.summary, limit=500)}")
         if include_notes and chapter.notes:
-            lines.append(f"章节备注：{self._clip_text(chapter.notes, 500)}")
+            lines.append(f"章节备注：{clip_text(chapter.notes, limit=500)}")
         return "\n".join(lines)
 
     def _build_chapter_memory_section(self, memory: ChapterMemory | None, *, label: str) -> str | None:
@@ -122,15 +93,15 @@ class AIService:
 
         lines = [label]
         if memory.summary_short:
-            lines.append(f"简要摘要：{self._clip_text(memory.summary_short, 180)}")
+            lines.append(f"简要摘要：{clip_text(memory.summary_short, limit=180)}")
         if memory.summary_long:
-            lines.append(f"详细摘要：{self._clip_text(memory.summary_long, 420)}")
+            lines.append(f"详细摘要：{clip_text(memory.summary_long, limit=420)}")
 
         key_events = memory.key_events[:4] if memory.key_events else []
         if key_events:
             lines.append("关键事件：")
             for item in key_events:
-                summary = self._clip_text(item.get("summary") or item.get("title"), 140)
+                summary = clip_text(item.get("summary") or item.get("title"), limit=140)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -138,7 +109,7 @@ class AIService:
         if open_loops:
             lines.append("待推进线索：")
             for item in open_loops:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -150,13 +121,13 @@ class AIService:
 
         lines = ["长篇主体记忆"]
         if story_memory.global_plot_summary:
-            lines.append(f"主线进度：{self._clip_text(story_memory.global_plot_summary, 500)}")
+            lines.append(f"主线进度：{clip_text(story_memory.global_plot_summary, limit=500)}")
 
         active_conflicts = story_memory.active_conflicts[:4] if story_memory.active_conflicts else []
         if active_conflicts:
             lines.append("当前冲突：")
             for item in active_conflicts:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -164,14 +135,14 @@ class AIService:
         if character_arcs:
             lines.append("角色状态变化：")
             for item in character_arcs:
-                summary = self._clip_text(
+                summary = clip_text(
                     item.get("latest_state")
                     or item.get("after")
                     or item.get("summary")
                     or item.get("character")
                     or item.get("character_id_or_name")
                     or item.get("name"),
-                    120,
+                    limit=120,
                 )
                 if summary:
                     lines.append(f"- {summary}")
@@ -180,7 +151,7 @@ class AIService:
         if global_open_loops:
             lines.append("未回收主要伏笔：")
             for item in global_open_loops:
-                summary = self._clip_text(item.get("description") or item.get("label"), 120)
+                summary = clip_text(item.get("description") or item.get("label"), limit=120)
                 if summary:
                     lines.append(f"- {summary}")
 
@@ -207,23 +178,6 @@ class AIService:
 
         excerpt = tail[-1800:]
         return f"当前章节已写尾部（{chapter.title}）：\n{excerpt}"
-
-    def _select_effective_story_memory(
-        self,
-        story_memory: ProjectStoryMemory | None,
-        *,
-        chapter: Chapter | None,
-        previous_chapter: Chapter | None,
-    ) -> ProjectStoryMemory | None:
-        if story_memory is None or chapter is None:
-            return story_memory
-        updated_from = self._safe_text(getattr(story_memory, "updated_from_chapter_id", None))
-        if not updated_from:
-            return story_memory
-        allowed = {chapter.id}
-        if previous_chapter is not None:
-            allowed.add(previous_chapter.id)
-        return story_memory if updated_from in allowed else None
 
     def _build_tail_focus_section(self, tail: str | None, *, label: str) -> str | None:
         if not tail:
@@ -268,9 +222,9 @@ class AIService:
 
         lines = ["相关历史正文片段"]
         for index, item in enumerate(chunks[:4], start=1):
-            scene_label = self._clip_text(item.get("scene_label"), 80) or f"chunk-{index}"
+            scene_label = clip_text(item.get("scene_label"), limit=80) or f"chunk-{index}"
             lines.append(f"{index}. {scene_label}")
-            content = self._clip_text(item.get("content_short") or item.get("content"), 220)
+            content = clip_text(item.get("content_short") or item.get("content"), limit=220)
             if content:
                 lines.append(f"   片段：{content}")
             reasons = item.get("match_reasons") or []
@@ -288,21 +242,21 @@ class AIService:
             character = link.character
             parts = [character.name]
             if link.role_label:
-                parts.append(f"角色定位：{self._clip_text(link.role_label, 80)}")
+                parts.append(f"角色定位：{clip_text(link.role_label, limit=80)}")
             if link.summary:
-                parts.append(f"项目摘要：{self._clip_text(link.summary, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"项目摘要：{clip_text(link.summary, limit=160 if detail_level == 'full' else 100)}")
             if character.alias and detail_level == "full":
-                parts.append(f"别名：{self._clip_text(character.alias, 80)}")
+                parts.append(f"别名：{clip_text(character.alias, limit=80)}")
             if character.description:
-                parts.append(f"描述：{self._clip_text(character.description, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"描述：{clip_text(character.description, limit=160 if detail_level == 'full' else 100)}")
             if character.personality:
-                parts.append(f"性格：{self._clip_text(character.personality, 160 if detail_level == 'full' else 100)}")
+                parts.append(f"性格：{clip_text(character.personality, limit=160 if detail_level == 'full' else 100)}")
             if detail_level == "full" and character.background:
-                parts.append(f"背景：{self._clip_text(character.background, 160)}")
+                parts.append(f"背景：{clip_text(character.background, limit=160)}")
             if detail_level == "full" and character.relationship_notes:
-                parts.append(f"关系备注：{self._clip_text(character.relationship_notes, 160)}")
+                parts.append(f"关系备注：{clip_text(character.relationship_notes, limit=160)}")
             if character.tags:
-                parts.append(f"标签：{self._clip_text(character.tags, 120 if detail_level == 'full' else 80)}")
+                parts.append(f"标签：{clip_text(character.tags, limit=120 if detail_level == 'full' else 80)}")
             character_lines.append(f"- {'；'.join(parts)}")
 
         if not character_lines:
@@ -316,17 +270,17 @@ class AIService:
 
         lines = [f"世界观标题：{world_setting.title}"]
         if world_setting.overview:
-            lines.append(f"概述：{self._clip_text(world_setting.overview, 500 if detail_level == 'full' else 280)}")
+            lines.append(f"概述：{clip_text(world_setting.overview, limit=500 if detail_level == 'full' else 280)}")
         if world_setting.rules:
-            lines.append(f"规则：{self._clip_text(world_setting.rules, 400 if detail_level == 'full' else 240)}")
+            lines.append(f"规则：{clip_text(world_setting.rules, limit=400 if detail_level == 'full' else 240)}")
         if world_setting.factions and detail_level in {"full", "medium"}:
-            lines.append(f"势力：{self._clip_text(world_setting.factions, 300 if detail_level == 'full' else 180)}")
+            lines.append(f"势力：{clip_text(world_setting.factions, limit=300 if detail_level == 'full' else 180)}")
         if world_setting.locations and detail_level == "full":
-            lines.append(f"地点：{self._clip_text(world_setting.locations, 300)}")
+            lines.append(f"地点：{clip_text(world_setting.locations, limit=300)}")
         if world_setting.timeline:
-            lines.append(f"时间线：{self._clip_text(world_setting.timeline, 300 if detail_level == 'full' else 180)}")
+            lines.append(f"时间线：{clip_text(world_setting.timeline, limit=300 if detail_level == 'full' else 180)}")
         if world_setting.extra_notes and detail_level == "full":
-            lines.append(f"补充说明：{self._clip_text(world_setting.extra_notes, 300)}")
+            lines.append(f"补充说明：{clip_text(world_setting.extra_notes, limit=300)}")
         return "\n".join(lines)
 
     def _build_intent_guide(self, intent: str) -> str:
@@ -372,26 +326,28 @@ class AIService:
             )
             chapter = chapter_result.scalar_one_or_none()
             if chapter:
-                previous_result = await db.execute(
-                    select(Chapter)
-                    .where(Chapter.project_id == project_id, Chapter.order_index < chapter.order_index)
-                    .order_by(Chapter.order_index.desc())
-                    .limit(1)
+                # Run previous_chapter and memories queries in parallel
+                previous_result, memory_result = await asyncio.gather(
+                    db.execute(
+                        select(Chapter)
+                        .where(Chapter.project_id == project_id, Chapter.order_index < chapter.order_index)
+                        .order_by(Chapter.order_index.desc())
+                        .limit(1)
+                    ),
+                    db.execute(
+                        select(ChapterMemory)
+                        .join(Chapter, Chapter.id == ChapterMemory.chapter_id)
+                        .where(
+                            ChapterMemory.project_id == project_id,
+                            Chapter.order_index < chapter.order_index,
+                        )
+                        .order_by(Chapter.order_index.desc())
+                        .limit(3)
+                    ),
                 )
                 previous_chapter = previous_result.scalar_one_or_none()
-
-                memory_result = await db.execute(
-                    select(ChapterMemory)
-                    .join(Chapter, Chapter.id == ChapterMemory.chapter_id)
-                    .where(
-                        ChapterMemory.project_id == project_id,
-                        Chapter.order_index < chapter.order_index,
-                    )
-                    .order_by(Chapter.order_index.desc())
-                    .limit(3)
-                )
                 recent_memories = memory_result.scalars().all()
-                story_memory = self._select_effective_story_memory(
+                story_memory = select_effective_story_memory(
                     project.story_memory,
                     chapter=chapter,
                     previous_chapter=previous_chapter,
@@ -498,7 +454,7 @@ class AIService:
         if not current_tail_section:
             add_section(
                 "上一章结尾原文",
-                f"上一章结尾原文（{previous_chapter.title}）：\n{self._clip_text(previous_tail_sanitized, limit=1500)}"
+                f"上一章结尾原文（{previous_chapter.title}）：\n{clip_text(previous_tail_sanitized, limit=1500)}"
                 if previous_chapter and previous_tail_sanitized
                 else None,
             )
@@ -583,177 +539,114 @@ class AIService:
         provider = requested_provider or str(config["provider"] or "openai")
         model_id = requested_model_id or str(config["model_id"] or "gpt-4o")
 
+        # Guess service from base_url if provider is generic
+        base_url = config.get("base_url") or (settings.ANTHROPIC_BASE_URL if provider == "anthropic" else settings.OPENAI_BASE_URL)
+        service = provider
+        if provider in ("openai", "openai_compatible", "custom"):
+            guessed = guess_service_from_base_url(str(base_url) if base_url else None)
+            if guessed:
+                service = guessed
+
         if provider == "anthropic":
             return {
                 "provider": provider,
                 "model_id": model_id,
-                "api_key": settings.ANTHROPIC_API_KEY,
-                "base_url": settings.ANTHROPIC_BASE_URL,
+                "api_key": str(config["api_key"] or settings.ANTHROPIC_API_KEY),
+                "base_url": str(base_url) if base_url else settings.ANTHROPIC_BASE_URL,
+                "service": "anthropic",
             }
 
         return {
             "provider": provider,
             "model_id": model_id,
             "api_key": str(config["api_key"] or settings.OPENAI_API_KEY),
-            "base_url": str(config["base_url"] or settings.OPENAI_BASE_URL) if (config["base_url"] or settings.OPENAI_BASE_URL) else None,
+            "base_url": str(base_url) if base_url else None,
+            "service": service,
         }
 
-    def _extract_openai_delta_text(self, chunk: object) -> list[str]:
-        choices = getattr(chunk, "choices", None) or []
-        if not choices:
-            return []
+    def _apply_model_card_constraints(
+        self,
+        service: str | None,
+        model_id: str | None,
+        temperature: float,
+        max_tokens: int,
+    ) -> tuple[float, int, bool]:
+        """Apply model card constraints to temperature and max_tokens.
 
-        texts: list[str] = []
-        for choice in choices:
-            delta = getattr(choice, "delta", None)
-            if delta is None:
-                continue
+        Returns (clamped_temperature, capped_max_tokens, temperature_was_clamped).
+        """
+        clamped_temp, was_clamped = clamp_temperature(service, model_id, temperature)
+        max_output = get_max_output(model_id, service)
+        capped_tokens = min(max_tokens, max_output)
+        return clamped_temp, capped_tokens, was_clamped
 
-            content = getattr(delta, "content", None)
-            if isinstance(content, str):
-                if content:
-                    texts.append(content)
-                continue
+    # -- Provider helpers --------------------------------------------------
 
-            if isinstance(content, list):
-                for item in content:
-                    if isinstance(item, str):
-                        if item:
-                            texts.append(item)
-                        continue
+    @staticmethod
+    def _build_messages(instruction: str, text: str) -> list[dict]:
+        """Build a standard [system, user] message list."""
+        return [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": text},
+        ]
 
-                    text_value = getattr(item, "text", None)
-                    if isinstance(text_value, str) and text_value:
-                        texts.append(text_value)
-        return texts
+    @staticmethod
+    def _resolve_provider_id(service: str | None, provider: str | None) -> str:
+        """Map service/provider identifiers to a registered provider_id.
 
-    async def _generate_openai_stream_chunks(
+        ``service`` is the concrete provider id from ``resolve_runtime_config``
+        (e.g. "deepseek", "moonshot", "anthropic").  Falls back to ``provider``
+        and normalises "openai_compatible" → "openai".
+        """
+        pid = service or provider or "openai"
+        if pid in ("openai_compatible", "custom"):
+            pid = "openai"
+        return pid
+
+    async def _stream_with_fallback(
         self,
         *,
+        provider_id: str,
         api_key: str | None,
         base_url: str | None,
-        text: str,
-        instruction: str,
         model: str,
+        messages: list[dict],
         temperature: float,
         max_tokens: int,
     ) -> AsyncIterator[str]:
-        client = self.get_openai_client(api_key, base_url)
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": text},
-            ],
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True,
-        )
+        """Stream from a provider, falling back to non-stream on failure or empty response."""
+        from app.services.llm_providers import get_provider
 
-        async for chunk in stream:
-            texts = self._extract_openai_delta_text(chunk)
-            if texts:
-                for item in texts:
-                    yield item
-                continue
-
-            choices = getattr(chunk, "choices", None) or []
-            logger.debug(
-                "Skipped OpenAI-compatible stream chunk without text: chunk_type=%s choices=%s",
-                type(chunk).__name__,
-                len(choices),
-            )
-
-    async def _generate_openai_non_stream_text(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> str:
-        client = self.get_openai_client(api_key, base_url)
-        response = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": text},
-            ],
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False,
-        )
-
-        choices = getattr(response, "choices", None) or []
-        if not choices:
-            raise RuntimeError("OpenAI Compatible 响应中未返回 choices")
-
-        message = getattr(choices[0], "message", None)
-        if message is None:
-            raise RuntimeError("OpenAI Compatible 响应中未返回 message")
-
-        content = getattr(message, "content", None)
-        if isinstance(content, str):
-            return content
-
-        if isinstance(content, list):
-            texts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    if item:
-                        texts.append(item)
-                    continue
-
-                text_value = getattr(item, "text", None)
-                if isinstance(text_value, str) and text_value:
-                    texts.append(text_value)
-            if texts:
-                return "".join(texts)
-
-        raise RuntimeError("OpenAI Compatible 响应内容为空或格式不受支持")
-
-    async def generate_stream_openai(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ):
+        p = get_provider(provider_id)
         streamed_any = False
         try:
-            async for chunk_text in self._generate_openai_stream_chunks(
+            async for chunk in p.generate_stream(
                 api_key=api_key,
                 base_url=base_url,
-                text=text,
-                instruction=instruction,
                 model=model,
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             ):
                 streamed_any = True
-                yield chunk_text
+                yield chunk
+        except PartialResponseError:
+            raise
         except Exception as exc:
             logger.warning(
-                "OpenAI-compatible stream failed, fallback to non-stream mode: model=%s base_url=%s error=%s",
-                model,
-                base_url,
-                exc,
+                "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
+                provider_id, model, exc,
             )
-            fallback_text = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
+            fallback_text = await with_transient_retry(
+                lambda: p.generate_text(
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ),
+                label=f"{provider_id}-fallback",
             )
             if fallback_text:
                 yield fallback_text
@@ -763,75 +656,22 @@ class AIService:
             return
 
         logger.warning(
-            "OpenAI-compatible stream returned no text chunks, fallback to non-stream mode: model=%s base_url=%s",
-            model,
-            base_url,
+            "Stream returned no chunks, fallback to non-stream: provider=%s model=%s",
+            provider_id, model,
         )
-        fallback_text = await self._generate_openai_non_stream_text(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        fallback_text = await with_transient_retry(
+            lambda: p.generate_text(
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+            label=f"{provider_id}-empty-fallback",
         )
         if fallback_text:
             yield fallback_text
-
-    async def generate_stream_anthropic(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ):
-        client = self.get_anthropic_client(api_key, base_url)
-        async with client.messages.stream(
-            model=model,
-            system=instruction,
-            messages=[{"role": "user", "content": text}],
-            temperature=temperature,
-            max_tokens=max_tokens,
-        ) as stream:
-            async for text_chunk in stream.text_stream:
-                yield text_chunk
-
-    async def generate_text_anthropic(
-        self,
-        *,
-        api_key: str | None,
-        base_url: str | None,
-        text: str,
-        instruction: str,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> str:
-        client = self.get_anthropic_client(api_key, base_url)
-        response = await client.messages.create(
-            model=model,
-            system=instruction,
-            messages=[{"role": "user", "content": text}],
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-
-        content = getattr(response, "content", None) or []
-        texts: list[str] = []
-        for item in content:
-            text_value = getattr(item, "text", None)
-            if isinstance(text_value, str) and text_value:
-                texts.append(text_value)
-
-        if texts:
-            return "".join(texts)
-
-        raise RuntimeError("Anthropic response content is empty")
 
     async def generate_stream(
         self,
@@ -861,25 +701,19 @@ class AIService:
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
 
-        if provider == "anthropic":
-            async for chunk in self.generate_stream_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                yield chunk
-            return
+        service = str(runtime_config.get("service") or provider)
+        temperature, max_tokens, _ = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
 
-        async for chunk in self.generate_stream_openai(
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+        async for chunk in self._stream_with_fallback(
+            provider_id=provider_id,
             api_key=api_key,
             base_url=base_url,
-            text=text,
-            instruction=instruction,
             model=resolved_model_id,
+            messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
         ):
@@ -913,23 +747,20 @@ class AIService:
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
 
-        if provider == "anthropic":
-            return await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=resolved_instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+        service = str(runtime_config.get("service") or provider)
+        temperature, max_tokens, _ = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
 
-        return await self._generate_openai_non_stream_text(
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(service, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(resolved_instruction, text)
+        return await p.generate_text(
             api_key=api_key,
             base_url=base_url,
-            text=text,
-            instruction=resolved_instruction,
             model=resolved_model_id,
+            messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
         )
@@ -951,29 +782,76 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
 
-        if provider == "anthropic":
-            async for chunk in self.generate_stream_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                yield chunk
-            return
+        # Apply model card constraints
+        temperature, max_tokens, temp_clamped = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
+        )
+        if temp_clamped:
+            logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
 
-        async for chunk in self.generate_stream_openai(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=resolved_model_id,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        ):
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+
+        async def _raw_stream():
+            from app.services.llm_providers import get_provider
+            p = get_provider(provider_id)
+            streamed_any = False
+            try:
+                async for chunk in p.generate_stream(
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=resolved_model_id,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ):
+                    streamed_any = True
+                    yield chunk
+            except PartialResponseError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
+                    provider_id, resolved_model_id, exc,
+                )
+                fallback_text = await with_transient_retry(
+                    lambda: p.generate_text(
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=resolved_model_id,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ),
+                    label=f"{provider_id}-fallback",
+                )
+                if fallback_text:
+                    yield fallback_text
+                return
+
+            if not streamed_any:
+                logger.warning(
+                    "Stream returned no chunks, fallback to non-stream: provider=%s model=%s",
+                    provider_id, resolved_model_id,
+                )
+                fallback_text = await with_transient_retry(
+                    lambda: p.generate_text(
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=resolved_model_id,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ),
+                    label=f"{provider_id}-empty-fallback",
+                )
+                if fallback_text:
+                    yield fallback_text
+
+        # Wrap with stream monitor and partial response salvage
+        async for chunk in stream_with_salvage(_raw_stream(), label=f"stream-{provider_id}"):
             yield chunk
 
     async def generate_plain_text(
@@ -993,27 +871,36 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
 
-        if provider == "anthropic":
-            return await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-
-        return await self._generate_openai_non_stream_text(
-            api_key=api_key,
-            base_url=base_url,
-            text=text,
-            instruction=instruction,
-            model=resolved_model_id,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        # Apply model card constraints
+        temperature, max_tokens, temp_clamped = self._apply_model_card_constraints(
+            service, resolved_model_id, temperature, max_tokens,
         )
+        if temp_clamped:
+            logger.info("Temperature clamped by model card: service=%s model=%s -> %.2f", service, resolved_model_id, temperature)
+
+        provider_id = self._resolve_provider_id(service, provider)
+        messages = self._build_messages(instruction, text)
+
+        async def _call():
+            try:
+                from app.services.llm_providers import get_provider
+                p = get_provider(provider_id)
+                return await p.generate_text(
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=resolved_model_id,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:
+                raise RuntimeError(wrap_llm_error(
+                    exc, provider=service, model=resolved_model_id, base_url=str(base_url),
+                )) from exc
+
+        return await with_transient_retry(_call, label=f"plain-{provider_id}")
 
     async def generate_runtime_probe_text(
         self,
@@ -1036,26 +923,18 @@ class AIService:
         if not api_key:
             raise RuntimeError("当前运行时未配置可用的 API Key")
 
-        if provider == "anthropic":
-            content = await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        else:
-            content = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=text,
-                instruction=instruction,
-                model=resolved_model_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(None, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(instruction, text)
+        content = await p.generate_text(
+            api_key=api_key,
+            base_url=base_url,
+            model=resolved_model_id,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
 
         return {
             "provider": provider,
@@ -1122,8 +1001,8 @@ class AIService:
         if chunks:
             lines = ["相关章节片段（按相关度排序）"]
             for idx, chunk in enumerate(chunks[:5], start=1):
-                chapter_title = self._clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), 60) or f"章节片段 {idx}"
-                content = self._clip_text(chunk.get("content_short") or chunk.get("content"), 300)
+                chapter_title = clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), limit=60) or f"章节片段 {idx}"
+                content = clip_text(chunk.get("content_short") or chunk.get("content"), limit=300)
                 chapter_order = chunk.get("chapter_order")
                 order_label = f"第 {chapter_order + 1} 章 · " if isinstance(chapter_order, int) else ""
                 lines.append(f"{idx}. {order_label}{chapter_title}")
@@ -1135,8 +1014,8 @@ class AIService:
             lines = ["图谱证据（实体 / 事件 / 伏笔）"]
             for item in graph_evidence[:6]:
                 item_type = item.get("type", "")
-                label = self._clip_text(item.get("label"), 60) or ""
-                summary = self._clip_text(item.get("summary"), 120)
+                label = clip_text(item.get("label"), limit=60) or ""
+                summary = clip_text(item.get("summary"), limit=120)
                 type_label = {"entity": "实体", "event": "事件", "relation": "关系", "open_loop": "伏笔"}.get(item_type, item_type)
                 line = f"[{type_label}] {label}"
                 if summary:
@@ -1159,27 +1038,20 @@ class AIService:
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
         base_url = runtime_config["base_url"]
+        service = str(runtime_config.get("service") or provider)
 
-        if provider == "anthropic":
-            answer = await self.generate_text_anthropic(
-                api_key=api_key,
-                base_url=base_url,
-                text=question,
-                instruction=system_prompt,
-                model=resolved_model_id,
-                temperature=0.3,
-                max_tokens=1200,
-            )
-        else:
-            answer = await self._generate_openai_non_stream_text(
-                api_key=api_key,
-                base_url=base_url,
-                text=question,
-                instruction=system_prompt,
-                model=resolved_model_id,
-                temperature=0.3,
-                max_tokens=1200,
-            )
+        from app.services.llm_providers import get_provider
+        provider_id = self._resolve_provider_id(service, provider)
+        p = get_provider(provider_id)
+        messages = self._build_messages(system_prompt, question)
+        answer = await p.generate_text(
+            api_key=api_key,
+            base_url=base_url,
+            model=resolved_model_id,
+            messages=messages,
+            temperature=0.3,
+            max_tokens=1200,
+        )
 
         # --- build source refs from retrieval ---
         sources: list[dict[str, Any]] = []
@@ -1187,7 +1059,7 @@ class AIService:
 
         for chunk in chunks[:5]:
             chapter_order = chunk.get("chapter_order")
-            scene_label = self._clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), 60)
+            scene_label = clip_text(chunk.get("chapter_title") or chunk.get("scene_label"), limit=60)
             label = scene_label or (f"第 {chapter_order + 1} 章" if isinstance(chapter_order, int) else "章节片段")
             if label in seen_labels:
                 continue
@@ -1196,12 +1068,12 @@ class AIService:
                 "type": "chapter",
                 "label": label,
                 "chapter_order": chapter_order,
-                "excerpt": self._clip_text(chunk.get("content_short") or chunk.get("content"), 80),
+                "excerpt": clip_text(chunk.get("content_short") or chunk.get("content"), limit=80),
             })
 
         for item in graph_evidence[:4]:
             item_type = item.get("type", "entity")
-            label = self._clip_text(item.get("label"), 60) or ""
+            label = clip_text(item.get("label"), limit=60) or ""
             if not label or label in seen_labels:
                 continue
             seen_labels.add(label)
@@ -1209,7 +1081,7 @@ class AIService:
                 "type": item_type,
                 "label": label,
                 "chapter_order": item.get("chapter_order"),
-                "excerpt": self._clip_text(item.get("summary"), 80),
+                "excerpt": clip_text(item.get("summary"), limit=80),
             })
 
         return {

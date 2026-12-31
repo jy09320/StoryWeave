@@ -1,6 +1,8 @@
 import asyncio
 import json
-from fastapi import APIRouter, Depends
+import logging
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
@@ -19,6 +21,9 @@ from app.schemas.project import (
 from app.services.ai_service import ai_service
 from app.services.continuation_pipeline_service import continuation_pipeline_service
 from app.services.context_retrieval_service import context_retrieval_service
+from app.services.run_store import run_store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -122,33 +127,138 @@ async def generate_retrieval_preview(
     return AIRetrievalPreviewResponse(**retrieval)
 
 
-@router.post("/continuation/generate", response_model=AIContinuationGenerateResponse)
+@router.post("/continuation/generate")
 async def generate_with_continuation_pipeline(
     req: AIGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await continuation_pipeline_service.run(
-        db,
+    """Fire-and-forget pipeline generation.
+
+    Returns immediately with { request_id, status: "processing" }.
+    Poll GET /continuation/result/{request_id} for the result,
+    or GET /continuation/stream/{request_id} for SSE progress.
+    """
+    request_id = await run_store.create(
         project_id=req.project_id,
         chapter_id=req.chapter_id,
-        user_text=req.text,
-        user_instruction=req.instruction,
-        model_provider=req.model_provider,
-        model_id=req.model_id,
-        temperature=req.temperature,
-        max_tokens=req.max_tokens,
-        owner_id=current_user.id,
-        debug=False,
+        instruction=req.instruction,
     )
-    return AIContinuationGenerateResponse(
-        final_content=result["final_content"],
-        continuity_report=result["continuity_report"],
-        warnings=result["warnings"],
-        fallbacks=result["fallbacks"],
-        trace=result["trace"],
-        metadata=result["metadata"],
+
+    async def _run():
+        from app.core.database import async_session
+        async with async_session() as bg_db:
+            try:
+                await run_store.mark_running(request_id, "planner")
+
+                async def progress_cb(payload):
+                    if payload.get("type") == "trace":
+                        step_key = payload.get("step_key")
+                        if step_key:
+                            await run_store.update_stage(request_id, step_key)
+                        for step in payload.get("trace", []):
+                            await run_store.append_trace(request_id, step)
+
+                result = await continuation_pipeline_service.run(
+                    bg_db,
+                    project_id=req.project_id,
+                    chapter_id=req.chapter_id,
+                    user_text=req.text,
+                    user_instruction=req.instruction,
+                    model_provider=req.model_provider,
+                    model_id=req.model_id,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                    owner_id=current_user.id,
+                    debug=False,
+                    progress_callback=progress_cb,
+                    revision_mode=req.revision_mode,
+                )
+                await run_store.succeed(request_id, result)
+            except Exception as exc:
+                logger.exception("Pipeline failed for request %s", request_id)
+                await run_store.fail(request_id, str(exc))
+
+    asyncio.create_task(_run())
+
+    return JSONResponse(
+        status_code=202,
+        content={"request_id": request_id, "status": "processing"},
     )
+
+
+@router.get("/continuation/result/{request_id}")
+async def get_pipeline_result(
+    request_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Poll for pipeline result. Returns 200 with result, 202 if still processing, 404 if not found."""
+    run = await run_store.get(request_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    if run["status"] == "succeeded":
+        result = run["result"]
+        return AIContinuationGenerateResponse(
+            final_content=result["final_content"],
+            continuity_report=result["continuity_report"],
+            aigc_detection=result.get("aigc_detection"),
+            revision_applied=result.get("revision_applied", False),
+            revision_info=result.get("revision_info"),
+            warnings=result["warnings"],
+            fallbacks=result["fallbacks"],
+            trace=result["trace"],
+            metadata=result["metadata"],
+        )
+
+    if run["status"] == "failed":
+        return JSONResponse(
+            status_code=500,
+            content={"error": run["error"], "request_id": request_id},
+        )
+
+    # Still running
+    return JSONResponse(
+        status_code=202,
+        content={
+            "request_id": request_id,
+            "status": run["status"],
+            "stage": run["stage"],
+        },
+    )
+
+
+@router.get("/continuation/stream/{request_id}")
+async def stream_pipeline_progress(
+    request_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """SSE stream for real-time pipeline progress."""
+    run = await run_store.get(request_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    async def event_generator():
+        queue = await run_store.subscribe(request_id)
+        try:
+            # If already finished, send result immediately
+            if run["status"] in ("succeeded", "failed"):
+                if run["status"] == "succeeded":
+                    yield {"event": "complete", "data": json.dumps(run["result"])}
+                else:
+                    yield {"event": "error", "data": json.dumps({"error": run["error"]})}
+                return
+
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                event_type = event.pop("type", "message")
+                yield {"event": event_type, "data": json.dumps(event)}
+        finally:
+            await run_store.unsubscribe(request_id, queue)
+
+    return EventSourceResponse(event_generator())
 
 
 @router.post("/continuation/stream")
@@ -177,10 +287,14 @@ async def stream_continuation_pipeline(
                 owner_id=current_user.id,
                 debug=False,
                 progress_callback=push_progress,
+                revision_mode=req.revision_mode,
             )
             response_payload = AIContinuationGenerateResponse(
                 final_content=result["final_content"],
                 continuity_report=result["continuity_report"],
+                aigc_detection=result.get("aigc_detection"),
+                revision_applied=result.get("revision_applied", False),
+                revision_info=result.get("revision_info"),
                 warnings=result["warnings"],
                 fallbacks=result["fallbacks"],
                 trace=result["trace"],
@@ -207,26 +321,42 @@ async def stream_continuation_pipeline(
     return EventSourceResponse(event_generator())
 
 
-@router.post("/continuation/debug", response_model=AIContinuationDebugResponse)
+@router.post("/continuation/debug")
 async def debug_continuation_pipeline(
     req: AIGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await continuation_pipeline_service.run(
-        db,
-        project_id=req.project_id,
-        chapter_id=req.chapter_id,
-        user_text=req.text,
-        user_instruction=req.instruction,
-        model_provider=req.model_provider,
-        model_id=req.model_id,
-        temperature=req.temperature,
-        max_tokens=req.max_tokens,
-        owner_id=current_user.id,
-        debug=True,
-    )
-    return AIContinuationDebugResponse(**result)
+    import asyncio
+    try:
+        result = await asyncio.wait_for(
+            continuation_pipeline_service.run(
+                db,
+                project_id=req.project_id,
+                chapter_id=req.chapter_id,
+                user_text=req.text,
+                user_instruction=req.instruction,
+                model_provider=req.model_provider,
+                model_id=req.model_id,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                owner_id=current_user.id,
+                debug=True,
+            ),
+            timeout=80,
+        )
+        return result
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="Pipeline 调试超时（80秒）：模型响应过慢，请尝试切换到更快的模型（如 deepseek-v3）后重试。",
+        )
+    except Exception as exc:
+        import traceback, sys
+        print(f"=== DEBUG PIPELINE ERROR ===", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        raise
 
 
 @router.post("/story-qa", response_model=StoryQAResponse)
