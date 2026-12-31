@@ -105,8 +105,16 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
             continue
 
         # Keep the ordered plan intact, even when it follows a setup in the same sentence.
-        goal = _GOAL_START.search(text)
-        setup = sentence[:goal.start()] if goal else sentence
+        setup = sentence
+        goal = None
+        for candidate in _GOAL_START.finditer(text):
+            tail = text[candidate.end():]
+            # A name such as 先知 can start with the same character as an ordered plan.
+            first_clause = re.split(r"[,，]", tail, maxsplit=1)[0].strip()
+            if _BELIEF.fullmatch(first_clause) and not first_clause.startswith("先让"):
+                continue
+            setup, goal = sentence[:candidate.start()], tail
+            break
         for clause in re.split(r"[,，]", setup):
             part = clause.strip().rstrip("。！!；;")
             if part.startswith(opening):
@@ -121,7 +129,7 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
             elif clause.strip():
                 add("story", "pending", clause.strip())
         if goal:
-            add("story", "future_goal", text[goal.end():])
+            add("story", "future_goal", goal)
     if not rules:
         add("story", "pending", data.wish)
     return rules

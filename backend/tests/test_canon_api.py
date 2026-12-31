@@ -189,3 +189,12 @@ async def test_wish_keeps_ordered_goals_after_fate_and_belief_in_one_sentence(st
         ("妹妹", "initial_belief", "他死了", True),
         ("story", "future_goal", "先查清谁是熄灯人，再让兄妹重逢", False),
     ]
+
+
+async def test_belief_by_character_named_prophet_is_not_a_goal(story):
+    story["wish"] = "让守塔人幸存，先知相信他遇难。"
+    rules = parse_wish(StartStory(**story))
+    assert [(r.subject_id, r.field, r.value, r.locked) for r in rules] == [
+        ("守塔人", "fate", "幸存", True),
+        ("先知", "initial_belief", "他遇难", True),
+    ]
