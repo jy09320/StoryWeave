@@ -6,7 +6,7 @@ import os
 import httpx
 from fastapi import HTTPException
 from pydantic import TypeAdapter
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session
@@ -232,21 +232,66 @@ async def switch_revision(
                       state_version=binding.state_version, lookup_pending=bool(job and job.status in ("queued", "running")))
 
 
+async def _withdraw_library_source(db: AsyncSession, source: CanonSource) -> None:
+    # Lock the library before touching any copy. Simultaneous withdrawals
+    # through different branches must acquire locks in the same order.
+    library = await _library(db, source.owner_id, source.revision_id, lock=True)
+    target = CanonSource.id == source.id
+    if source.source_kind == "licensed":
+        target = (
+            (CanonSource.source_kind == "licensed")
+            & (CanonSource.location == source.location)
+            & (CanonSource.source_version == source.source_version)
+            & CanonSource.revision_id.in_(select(CanonRevision.id).filter_by(library_id=library.id))
+        )
+    roots = await db.scalars(
+        update(CanonSource)
+        .where(CanonSource.owner_id == library.owner_id, CanonSource.project_id.is_(None),
+               ~CanonSource.revoked, target)
+        .values(revoked=True).returning(CanonSource.candidate_revision_id)
+    )
+    # Traverse through confirmed ancestors without rewriting them. Only
+    # previews that existed when evidence was withdrawn become stale.
+    descendants = select(CanonRevision.id).where(
+        CanonRevision.library_id == library.id, CanonRevision.id.in_([r for r in roots if r]),
+    ).cte(recursive=True)
+    descendants = descendants.union(
+        select(CanonRevision.id).join(descendants, CanonRevision.parent_id == descendants.c.id)
+        .where(CanonRevision.library_id == library.id)
+    )
+    expired = await db.scalars(
+        update(CanonRevision).where(CanonRevision.status == "candidate",
+                                    CanonRevision.id.in_(select(descendants.c.id)))
+        .values(status="expired").returning(CanonRevision.id)
+    )
+    # Release the dedup slot of unaffected passages, retaining immutable
+    # preview IDs, contents and evidence for the original proposal.
+    await db.execute(
+        update(CanonSource).where(CanonSource.owner_id == library.owner_id, ~CanonSource.revoked,
+                                  CanonSource.candidate_revision_id.in_(list(expired)))
+        .values(dedup_key="expired:" + CanonSource.id)
+    )
+
+
 async def revoke_source(db: AsyncSession, owner_id: str, source_id: str) -> None:
-    source = await db.scalar(select(CanonSource).filter_by(id=source_id, owner_id=owner_id)
-                             .with_for_update(key_share=True))
+    query = select(CanonSource).filter_by(id=source_id, owner_id=owner_id)
+    source = await db.scalar(query)
     if not source:
         raise HTTPException(404, "Source not found")
-    binding = await _binding(db, owner_id, source.project_id) if source.project_id else None
+    if not source.project_id:
+        await _withdraw_library_source(db, source)
+        return
+    # Serialize project withdrawals with apply_import, which locks the
+    # source before the binding and may just have created derived rules.
+    source = await db.scalar(query.with_for_update(key_share=True).execution_options(populate_existing=True))
+    if not source:
+        raise HTTPException(404, "Source not found")
+    binding = await _binding(db, owner_id, source.project_id)
     await _library(db, owner_id, source.revision_id, lock=True)
     if source.revoked:
         return
     source.revoked = True
-    if source.candidate_revision_id:
-        candidate = await db.get(CanonRevision, source.candidate_revision_id)
-        if candidate.status == "candidate":
-            candidate.status = "expired"
-    if binding and source.applied:
+    if source.applied:
         # Project imports create source-private entities. Never remove a
         # reader's wish or another source's rules by matching a display name.
         for rule in ImportPreview.model_validate(source.preview).proposed_rules:

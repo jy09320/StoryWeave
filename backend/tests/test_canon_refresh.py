@@ -300,3 +300,84 @@ async def test_expired_handler_cannot_commit_after_recovery(db, accounts, monkey
         await first
     assert (await db.get(ReadingJob, jid)).result == {"attempt": 2}
     assert list(await db.scalars(select(ProjectRule.value))) == ["2"]
+
+
+async def refresh_candidates(client, info):
+    url = f"libraries/{info['library_id']}/refresh"
+    response = await client.post(url, json={"revision_id": info["revision_id"]})
+    assert response.status_code == 200
+    job = await run_job(client, response.json()["job_id"])
+    assert job["status"] == "done"
+    return job["result"]["candidate_revision_ids"]
+
+
+async def test_revoke_expires_pending_descendant_but_preserves_confirmed_parent(client, source):
+    a = await start(client)
+    result = (await run_job(client, (await state(client, a))["lookup_job_id"]))["result"]
+    parent, = result["candidate_revision_ids"]
+    sid, = result["import_ids"]
+    assert (await client.post(f"revisions/{parent}/confirm")).status_code == 200
+    b = await start(client, "B")
+    info = await state(client, b)
+    assert info["revision_id"] == parent
+    source.hits = [passage("熄灯人就是渡船人。", "熄灯人", "extinguisher", 9)]
+    child, = await refresh_candidates(client, info)
+    assert (await state(client, b))["candidate_revision_ids"] == [child]
+    assert (await client.post(f"sources/{sid}/revoke")).status_code == 200
+    assert (await state(client, b))["candidate_revision_ids"] == []
+    assert (await client.post(f"revisions/{child}/confirm")).status_code == 409
+    assert (await client.get(f"revisions/{parent}/diff")).json()["status"] == "confirmed"
+    replacement, = await refresh_candidates(client, info)
+    assert replacement != child
+    assert (await client.post(f"revisions/{replacement}/confirm")).status_code == 200
+
+
+async def test_revoke_covers_existing_licensed_copies_across_branches(client, accounts, db, source):
+    a = await start(client)
+    result = (await run_job(client, (await state(client, a))["lookup_job_id"]))["result"]
+    sid, = result["import_ids"]
+    manual = (await client.post("imports", json=dict(project_id=a["project_id"], scope="library",
+                                                     text="妹妹：话很少"))).json()
+    base = manual["candidate_revision_id"]
+    assert (await client.post(f"revisions/{base}/confirm")).status_code == 200
+    b = await start(client, "B")
+    branch, = await refresh_candidates(client, await state(client, b))
+    assert (await client.post(f"revisions/{branch}/confirm")).status_code == 200
+    assert (await client.post(f"stories/{b['project_id']}/switch", json={
+        "revision_id": branch, "expected_version": 0,
+    })).status_code == 200
+    before = await state(client, b)
+    copy, = (await client.get(f"revisions/{branch}/diff")).json()["added"]
+    assert copy["source_id"] != sid
+    # A matching licensed address in a second account must remain available.
+    other = (await client.post("stories", headers=auth(accounts[1]), json=dict(
+        title="海灯纪", edition="小说版", request_id="A", wish="保留守塔人遇难的结局。",
+    ))).json()
+    from app.services.reading_jobs import run_once
+    assert await run_once()
+    other_state = (await client.get("stories/" + other["project_id"], headers=auth(accounts[1]))).json()
+    separate, = other_state["candidate_revision_ids"]
+    assert (await client.post(f"sources/{sid}/revoke")).status_code == 200
+    assert (await client.get("evidence/" + copy["id"])).status_code == 404
+    assert (await state(client, b))["source_epoch"] == before["source_epoch"] + 1
+    assert [e.value for e in await revision_evidence(db, accounts[0].id, branch)] == ["话很少"]
+    assert [e.value for e in await revision_evidence(db, accounts[1].id, separate)] == ["遇难"]
+    assert await refresh_candidates(client, before) == []
+
+
+async def test_unrevoked_passage_can_be_reviewed_again_after_sibling_withdrawal(client, source):
+    source.hits.append(passage("熄灯人就是渡船人。", "熄灯人", "extinguisher", 9))
+    info = await state(client, await start(client))
+    old, = (await run_job(client, info["lookup_job_id"]))["result"]["candidate_revision_ids"]
+    additions = (await client.get(f"revisions/{old}/diff")).json()["added"]
+    first, second = sorted(additions, key=lambda item: item["valid_from"])
+    old_preview = (await client.get("imports/" + second["source_id"])).json()
+    assert (await client.post(f"sources/{first['source_id']}/revoke")).status_code == 200
+    fresh, = await refresh_candidates(client, info)
+    assert fresh != old
+    assert await refresh_candidates(client, info) == [fresh]
+    assert (await client.post(f"revisions/{old}/confirm")).status_code == 409
+    assert (await client.get("imports/" + second["source_id"])).json() == old_preview
+    added, = (await client.get(f"revisions/{fresh}/diff")).json()["added"]
+    assert added["fact_id"] == second["fact_id"] and added["value"] == "渡船人"
+    assert (await client.post(f"revisions/{fresh}/confirm")).status_code == 200
