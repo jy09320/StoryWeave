@@ -12,12 +12,12 @@
 
 ## Global Constraints
 
-- 首轮一篇作品绑定一个原作版本，一条故事线对应一个项目。保留 `source_work`，旧项目不按名称自动合库，未绑定项目继续走旧流程。
+- 首轮一篇作品绑定一个原作版本，一条故事线对应一个项目。保留 `source_work`，旧项目不按名称自动合库。未迁移项目只在过渡期使用旧流程，期限与退出办法见 [旧代码处置](../../../PLAN.md#旧代码处置)。
 - 个人库默认为私有。账号来自登录态，不能信任请求中的所有者。资料、任务、缓存、来源预览和生成历史都校验归属。统计默认不收集正文或私密偏好。
 - 模型起草、许可来源检索、用户导入三者结合。模型推测不能成为 OOC 判据。无可用来源时可试读，不伪造引用，不把读者私设带进公共查询。
 - 已展示、已保存和已采纳是三种状态。未展示的预生成、被拒绝和重新生成的候选不形成正式记忆。明确冲突的段落先尝试修正一次，仍冲突则暂停。
 - 不强制读者切换账号、创建第二份作品或配置 Grok。自动化验证使用自编资料、模拟模型和独立测试库。真实模型对照另定费用上限。
-- 此文是待执行清单。先验收每个里程碑，再扩大使用范围。跳过的测试不计为通过。
+- 任务状态以 [总计划](../../../PLAN.md#旧代码处置) 和提交证据为准。原始测试步骤保留用于回归，已完成任务不重复实现。T5 的独立复审仍待完成。跳过的测试不计为通过。
 
 ## Review Focus
 
@@ -40,6 +40,24 @@
 
 下文文件均从仓库根目录定位。任务的“新增”和“修改”列出生产文件，测试路径列出首次创建或继续补充的测试文件。后端用 `app/models/canon.py` 管库、`app/models/reading.py` 管候选和任务，绝不把原作资料直接塞到章节分块里。路由只做权限、输入输出与事务协调。前端入口归现有工作台，阅读交互归独立页面。新接口统一以 `/api` 开头，前端沿用 `apiClient`，调用时省略该前缀。
 
+### 每个 Task 开始前
+
+先查 [R1–R6 退役清单](../../../PLAN.md#替代后删除)，在任务记录写明 **现有调用方与表 → 复用、替代或新增 → 唯一负责文件 → 验收用例与退出条件**。任务中若涉及多项职责，分开判断。
+
+1. **复用**。已有接口满足隔离、版本和事务要求时直接调用。只需算法时先用测试固定行为，抽出无提交、无隐式取材的部分，不复制整份服务。
+2. **替代**。职责重叠时标 R 编号，先列旧入口、后台任务、前端和直接查表点，再写替代及未迁移项目回归用例。缺少退出条件的兼容分支不得合入。
+3. **新增**。只有现有能力不覆盖时才新增，说明数据归属和生命周期。先在下表指定文件内实现。新增服务文件须说明现有模块为何不适合，以及是否替掉旧职责。禁止按供应商、绑定状态各复制一套流水线。
+
+| 边界 | 允许扩展的位置和拆分时间 |
+|---|---|
+| 原作与来源 | `backend/app/services/canon_library.py`、`canon_ingest.py`、`canon_sources.py`、`canon_refresh.py`。只有明确确认才能把资料写入指定原作版本。 |
+| 正文和记忆 | T6 由 `story_revisions.py` 负责版本与失效，`reading_jobs.py` 负责调度，`reading_memory.py` 负责派生内容，`reading_context.py` 负责唯一的入模筛选。旧刷新器不得调用新生成链路。 |
+| 续写与模型 | T5 复审核对 `ai_service.py::_load_generation_context` 等接入点。T7 将 `continuation_pipeline_service.py` 的取材、`_build_writer_prompt` 与 `_write_draft` 中可复用部分拆开，阅读提示归 `reading_context.py`，逐段执行归 `reader_stream.py`，纯模型调用复用 `ai_service.generate_plain_text_stream`。旧调度只适配原协议。 |
+| 检查与动作 | T7 分离 `continuity_checker_service.py` 的 `_build_rule_based_report`、`_build_checker_prompt` 与整章调用，复用规则和 `draft_reviser_service.py` 的修正能力。单段阻断和复检归 `reader_stream.py`，T8 所有采纳动作归 `reader_actions.py`。 |
+| 计量与入口 | T11 时间与费用计算归 `reading_metrics.py`。`api/routes/{canon,reading}.py`、`schemas/{canon,reading}.py` 和 `models/{canon,reading}.py` 分别管接口、契约和存储。新阅读 UI 仅进 `frontend/src/pages/reader-page.tsx`、`components/reader/` 及对应的 `services/`、`types/`。工作台仅接入口和兼容改造。 |
+
+**合入检查**　对照 `git diff --stat` 和实际调用关系。三个大文件 `continuation_pipeline_service.py`、`continuity_checker_service.py`、`ai_service.py` 从 T6 起禁止增加阅读业务逻辑。T7 验收时逐文件列出移出的职责、剩余调用方和净行数变化。抽出的逻辑有直接测试且原实现不再重复，阅读器不依赖旧调度。T11 对这三个文件仅允许接入计量及修正计时。其他冻结文件按总计划执行，任务文件清单不授予扩展权限。
+
 **测试约定**　后端用例从仓库根运行，测试专用 PostgreSQL 库由 `OUKI_TEST_DATABASE_URL` 指定，测试引导在导入应用前设置 `DATABASE_URL`。禁止指向工作库，缺测试配置直接报错。异步测试使用 pytest-asyncio。T1 先在隔离 Python 环境安装 backend/requirements.txt 及 pytest、pytest-asyncio、httpx，随后将测试依赖写入 backend/requirements-test.txt。下列断言描述各测试内构造的对象或 HTTP 响应，测试名即最小复现入口。每个任务的红灯需由指定行为缺失触发，不能把依赖或环境错误当作红灯。每个小提交只选本任务改动，不夹带原有工作区内容。
 
 **路径约定**　以下接口省略 `/api`。T9、T10 使用文末的 Vite 前端命令，先在仓库根运行 `npm.cmd install` 和 `npx.cmd playwright install chromium`。两组浏览器用例的失败应源自页面断言。
@@ -55,6 +73,8 @@
 - 任务提交前执行 `git diff --cached --check`，按文件或改动块暂存。本计划不包含自动推送或发布。
 
 ### Task 1 · 个人原作库与旧项目兼容
+
+**取舍**　复用项目与章节，新增可选绑定。升级后旧项目绑定仍为空，不搬迁 R1 的共享资产。
 
 **文件**
 
@@ -82,6 +102,8 @@ assert restored.source_work == '海灯纪'
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: add private versioned canon libraries"`。
 
 ### Task 2 · 从一句愿望开始，固定首读依据
+
+**取舍**　复用项目创建事务，新增固定本篇依据的入口。避免复制旧项目初始化逻辑。
 
 **文件**
 
@@ -111,6 +133,8 @@ assert other.status_code == 404
 
 ### Task 3 · 三种来源的证据、去重和私设隔离
 
+**取舍**　替代 R1 的自动合并。核对项目导入和角色应用两个入口，旧卡内容逐字段保持不变。
+
 **文件**
 
 - 新增 `backend/app/services/canon_ingest.py`、`backend/app/services/canon_sources.py`、`backend/alembic/versions/0013_canon_sources.py`
@@ -138,6 +162,8 @@ assert guess.evidence == []
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: preview grounded canon imports without changing shared characters"`。
 
 ### Task 4 · 异步补资料、核实、升级与撤销
+
+**取舍**　新增可复用的任务队列。后续记忆与生成沿用这一队列，不再引入后台执行器。
 
 **文件**
 
@@ -167,6 +193,8 @@ assert revoked.id not in active_source_ids
 
 ### Task 5 · 原作进度、故事时间与人物认知
 
+**取舍**　替代 R1、R4、R6 的分散取材。复审核对直写、预览、调试及旧调度实际发给模型的消息，列出仍直接读取旧表的入口，交 T6 和迁移批次处理。
+
 **文件**
 
 - 新增 `backend/app/services/reading_context.py`、`backend/app/schemas/reading.py`
@@ -195,10 +223,13 @@ assert direct.fact_ids == preview.fact_ids == pipeline.fact_ids
 
 ### Task 6 · 章节写入和记忆更新分离
 
+**取舍**　替代 R2–R5 的同步刷新。只复用可独立验证的计算，保留未迁移项目原有刷新行为。
+
 **文件**
 
 - 新增 `backend/app/services/story_revisions.py`、`backend/app/services/reading_memory.py`、`backend/alembic/versions/0015_story_revisions.py`
-- 修改 `backend/app/models/reading.py`、`backend/app/api/routes/chapters.py`、`backend/app/api/routes/project_asset_ai.py`、`backend/app/schemas/project.py`、`backend/app/services/reading_jobs.py`、`backend/app/services/reading_context.py`、`backend/app/services/chapter_memory_service.py`、`backend/app/services/chapter_chunk_service.py`、`backend/app/services/story_memory_service.py`、`backend/app/services/story_graph_service.py`
+- 修改 `backend/app/models/reading.py`、`backend/app/api/routes/chapters.py`、`backend/app/api/routes/project_asset_ai.py`、`backend/app/schemas/project.py`、`backend/app/services/reading_jobs.py`、`backend/app/services/reading_context.py`
+- 只读核对 `backend/app/services/` 下的 `chapter_memory_service.py`、`chapter_chunk_service.py`、`story_memory_service.py`、`story_graph_service.py`。确需提取共用纯函数时单列差异和等价测试。
 - 测试 `backend/tests/test_reading_memory.py`
 
 **接口**
@@ -217,16 +248,19 @@ assert old_fact not in current.fact_ids
 
 - [ ] 运行 `python -m pytest backend/tests/test_reading_memory.py -q`，确认用例因旧任务能覆盖新数据或缺少版本而失败。
 - [ ] 绑定项目加项目行锁与预期版本检查。每次有效写入保存不可变正文快照及当前指针，首次写入也记录空基线，保留旧 ChapterVersion 历史。正文、失效标识和重算任务同事务，方法内部不提交。
-- [ ] 从四个会自行 commit 的旧刷新服务提取纯计算与无提交写入步骤。回填前后核对版本，外部调用不占事务。重算前只读有效正文。不自动重写后续章节。未绑定项目回归原行为。
+- [ ] 逐项测试 `chapters.py::_refresh_story_memory_for_chapter`、手改记忆、删除、重排和 `project_asset_ai.py`。已切换项目只排一份版本任务，禁止串调四个会自行提交的旧服务。回填前后核对版本，外部调用不占事务。重算前只读有效正文，禁止自动改写后续章节。未迁移项目保留回归用例。
+- [ ] 对照 R2–R5 测试手工摘要、来源为空、证据偏移失效和图谱引用。手改原件与自动结果分开保存，旧读取方未适配前不得扩大切换范围。失效数据不得作为聊天或模型的兜底。
 - [ ] 重跑 `python -m pytest backend/tests/test_reading_memory.py -q`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: save chapter revisions before rebuilding memory"`。
 
 ### Task 7 · 读前检查与可恢复的逐段生成
 
+**取舍**　替代 R6 的整章编排。复用模型、规则与修正函数，新增可恢复的阅读事件流。
+
 **文件**
 
 - 新增 `backend/app/api/routes/reading.py`、`backend/app/services/reader_stream.py`、`backend/alembic/versions/0016_reading_runs.py`
-- 修改 `backend/app/models/reading.py`、`backend/app/main.py`、`backend/app/schemas/reading.py`、`backend/app/services/continuation_pipeline_service.py`、`backend/app/services/draft_reviser_service.py`、`backend/app/services/continuity_checker_service.py`、`backend/app/services/reading_jobs.py`
+- 修改 `backend/app/models/reading.py`、`backend/app/main.py`、`backend/app/schemas/reading.py`、`backend/app/services/continuation_pipeline_service.py`、`backend/app/services/ai_service.py`、`backend/app/services/reading_context.py`、`backend/app/services/draft_reviser_service.py`、`backend/app/services/continuity_checker_service.py`、`backend/app/services/reading_jobs.py`
 - 测试 `backend/tests/test_reader_stream.py`
 
 **接口**
@@ -244,12 +278,15 @@ assert resumed.sequences == [3, 4]
 ```
 
 - [ ] 运行 `python -m pytest backend/tests/test_reader_stream.py -q`，确认用例因原始冲突段被发出或无阅读事件流而失败。
+- [ ] 先用固定输入验证拆分前后的规则、模型参数和旧 SSE 兼容性。测试中令旧流水线、旧取材和旧整章修订入口一旦被调用就失败，阅读请求仍能成功。检查器不得自行回查旧摘要。
 - [ ] 复用写作模型和检查器，先聚合完整段落再检查。阅读专用回调禁止直接转发 content_chunk。每个冲突段最多一次针对性修正并复检，关闭整章二次重写。区分有意改写、缺证和确认冲突。ReaderEvent(seq, kind, text?, evidence_ids?, review_status)。可见内容按序列号存档。
-- [ ] 持久化运行快照和通过检查的有序事件 progress、segment、unverified、blocked、done、cancelled。断线只补发缺失事件，取消向上游传递。每次读取核对所有者与来源状态。原编辑器 SSE 协议不变。
+- [ ] 持久化运行快照和通过检查的有序事件 progress、segment、unverified、blocked、done、cancelled。断线只补发缺失事件，取消向上游传递。每次读取核对所有者与来源状态。迁移期原编辑器 SSE 协议不变。
 - [ ] 重跑 `python -m pytest backend/tests/test_reader_stream.py -q`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: check reader paragraphs before streaming"`。
 
 ### Task 8 · 干预、手写、采纳及撤销
+
+**取舍**　复用 T6 唯一写入口，替代 R2、R6 的草稿触发刷新。拒绝、过期和未展示内容不得触发正式记忆。
 
 **文件**
 
@@ -276,11 +313,13 @@ assert retry.consumed == 0
 
 - [ ] 运行 `python -m pytest backend/tests/test_reader_actions.py -q`，确认用例因请求重复采纳或缺少动作接口而失败。
 - [ ] ReaderAction 带 kind、request_id、stamp、draft_version、visible_seq、cut_codepoints?、instruction?、confirm_unverified。草稿独立存储。验证截点在已展示或手写范围内。遇历史冲突先选从现在改变或回改旧章。过期候选不得强制覆盖。由 GET /reading/runs/{id} 恢复私人草稿。保存下一章指令用 POST /reading/runs/{id}/instructions，传 text、scope、expected_version，返回 instruction_id。
-- [ ] save、continue、redirect、reject、undo 在同一项目事务内按请求键复用结果。只在完整采纳对应章节后消费一次性要求。撤销恢复前态并取消过期后续任务。continue 复用下一空章，有正文则只打开，末尾才新建。redirect 无截点重写候选，有截点须确认后保留前缀并续写同章，未完成指令仍有效。
+- [ ] save、continue、redirect、reject、undo 在同一项目事务内按请求键复用结果。只在完整采纳对应章节后消费一次性要求。撤销恢复前态并取消过期后续任务。断言一次采纳只产生一次有效重算，未采纳候选对 `draft_observer_service.observe_and_update` 的调用为 0。continue 复用下一空章，有正文则只打开，末尾才新建。redirect 无截点重写候选，有截点须确认后保留前缀并续写同章，未完成指令仍有效。
 - [ ] 重跑 `python -m pytest backend/tests/test_reader_actions.py -q`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: preserve reader edits and accept each continuation once"`。
 
 ### Task 9 · 第一章到第二章的阅读页面
+
+**取舍**　新增阅读页，复用原编辑器。R6 按项目切换入口，不能同时请求旧续写和阅读生成。
 
 **文件**
 
@@ -302,12 +341,14 @@ assert.equal(nextRequests, 1)
 ```
 
 - [ ] 运行 `node scripts/reader-smoke.mjs reader-flow`，确认用例因没有可用阅读入口而失败。
-- [ ] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。实现文末能力开关和默认关闭行为。
+- [ ] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。实现文末能力开关和默认关闭行为。拦截浏览器网络请求验证阅读页不会再调用 `/ai/continuation/*`。关闭后可编辑已采纳正文，不自动降级到旧 AI。
 - [ ] 接入继续读、改走向、改正文、查看依据、撤销、重试。编辑已采纳章节仍用原编辑器并传 expected_version。刷新后恢复位置和草稿，自动滚动不打断选字。失败时保留原文。按账号和项目记录恢复位置，读取 resume 之前校验本人归属，切换账号后不得使用上一账号的状态。
 - [ ] 重跑 `node scripts/reader-smoke.mjs reader-flow`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: let readers steer and edit a second chapter"`。
 
 ### Task 10 · 资料核对、版本升级与跨作品复用
+
+**取舍**　复用 T3 预览与 T4 确认流程，替代 R1 的旧导入入口。存量项目先预览，迁移执行另见 M4 清单。
 
 **文件**
 
@@ -330,11 +371,13 @@ assert.deepEqual(storyB.rules, [])
 
 - [ ] 运行 `node scripts/reader-smoke.mjs reader-library`，确认用例因没有版本面板或账号隔离失败而失败。
 - [ ] 资料面板显示来源名、定位、版本、核实状态和差异。导入默认本篇，明确点击“更正原作资料”才提交库修订。“从下次续写起使用”经确认后切换。新故事只携带所选版本。
-- [ ] 查询键包含用户和项目，退出时取消事件流和查询、清除私人缓存。核查旧导入入口和空库状态均可回到阅读页。
+- [ ] 查询键包含用户和项目，退出时取消事件流和查询、清除私人缓存。核查旧导入入口和空库状态均可回到阅读页。用模拟接口验证旧作品选择原作版本、仅本篇、暂不迁移三种预览，取消后绑定、角色卡和章节内容均不变。真实迁移须通过 M4 副本演练后再开放。
 - [ ] 重跑 `node scripts/reader-smoke.mjs reader-library`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: inspect evidence and reuse a library across stories"`。
 
 ### Task 11 · 校准阅读体验、模型路由和成本
+
+**取舍**　复用模型路由，新增 R1–R6 的使用量与迁移观测。冻结文件只接计量，不在旧链路增加新策略。
 
 **文件**
 
@@ -358,18 +401,21 @@ assert 'wish' not in event
 ```
 
 - [ ] 运行 `python -m pytest backend/tests/test_reading_metrics.py -q`，确认用例因总耗时重复计算或缺少成本记录而失败。
-- [ ] 从请求起止时间计算总时长，修正旧面板和诊断页重复求和。单报首段可见等待、检查耗时、保存与记忆可用时间的 p50/p95。单次生成记录实际模型、请求数、用量、价格版本、回退原因。未知费用标缺失。为选用不同模型的阶段分别解析完整服务配置。测试 xai 不能沿用其他服务的 key 或地址。
+- [ ] 从请求起止时间计算总时长，修正旧面板和诊断页重复求和。单报首段可见等待、检查耗时、保存与记忆可用时间的 p50/p95。单次生成记录实际模型、请求数、用量、价格版本、回退原因。未知费用标缺失。沿用现有模型路由为各阶段解析完整服务配置。测试 xai 不能沿用其他服务的 key 或地址。
 - [ ] 按同一试用批次去重统计第二章展示数/第一章展示数、采纳干预数/提交干预数、每库建库费与新增绑定次数。每万字费用按全部生成相关开销含重试和废稿除以净采纳字数再乘 10000，零分母留空。脱敏导出，禁写正文、提示和密钥。
+- [ ] 在路由、任务及数据访问边界按 R 编号、发布版本、迁移状态统计旧入口调用、读写、排队和新路径成功数。区分真实流量和隔离回放，缺监控区间或分母为零显示“证据不足”。对照数据库访问记录检查绕过服务层的读取。测试旧接口有请求而新接口无请求时不能判为可退役。
 - [ ] 重跑 `python -m pytest backend/tests/test_reading_metrics.py -q`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: measure time to first readable paragraph and accepted text cost"`。
 
 ### Task 12 · 两章联调、长篇回归及发布演练
 
+**取舍**　复用现有评测和升级脚本，补充 R1–R6 的对照、恢复和退役判定。通过试读验收不自动授权删除。
+
 **文件**
 
 - 新增 `backend/app/benchmarks/datasets/continuation/ouki.v2.json`、`backend/tests/fixtures/reader_model.py`、`docs/ouki-reader-release.md`、`backend/tests/reader_server.py`
 - 修改 `scripts/reader-smoke.mjs`、`backend/app/benchmarks/README.md`
-- 测试 `backend/tests/test_reader_journey.py`
+- 测试 `backend/tests/test_reader_journey.py`、`backend/tests/test_legacy_retirement.py`
 
 **接口**
 
@@ -388,7 +434,8 @@ assert (future_hits, foreign_hits) == (0, 0)
 - [ ] 运行 `python -m pytest backend/tests/test_reader_journey.py -q`，确认用例因尚未完成两章验收场景而失败。
 - [ ] 编写 20 条开发、10 条留出样本，冻结后再比较旧版和新版。10 个早期伏笔样本至少 8 个定位正确，单报召回与最终入模率。加入错版、无匹配、称呼、克制语气及有意改变人设的案例。
 - [ ] 用文末命令完成浏览器和后端联调、迁移回滚与数据核对。盲评和真实费用须另填结果，未完成不得声称商用就绪。
-- [ ] 重跑 `python -m pytest backend/tests/test_reader_journey.py -q`，全部通过，退出码为 0。
+- [ ] 在 `test_legacy_retirement.py` 建立包含手改记忆、混合来源、同名卡、未绑定原创、无主项目及图谱的副本，逐项执行下方迁移演练。报告区分已验证、阻塞、缺测。尚未实现的迁移不得标记通过。
+- [ ] 重跑 `python -m pytest backend/tests/test_reader_journey.py backend/tests/test_legacy_retirement.py -q`，全部通过，退出码为 0。
 - [ ] 核对本任务的暂存差异，单独提交 `git commit -m "test: verify the Ouki two-story reading journey"`。
 
 ## 联调与试用的决定依据
@@ -411,15 +458,35 @@ node scripts/reader-smoke.mjs journey
 ```
 
 - [ ] 后端测试与构建退出码为 0，数据校验显示 30 条启用样本。浏览器在桌面与手机宽度都通过 A/B 两篇、干预、重载和手写断言。模拟计时为 4 秒，不能当成真实服务商表现。
-- [ ] 只在临时数据库演练 0011→0018→0011→0018，校验旧数据存留。线上优先关闭新功能，保留已写入的数据，破坏性降级只用于副本。检查停用后没有新任务，已采纳章节可编辑。
+- [ ] 只在临时数据库演练 0011→0018→0011→0018，覆盖 0012a、0013a 及空库启动。升级至 0018 不删旧表，核对全部旧记录。另做备份恢复与增量重放。线上优先关闭新功能，保留已写入的数据，破坏性降级只用于副本。检查停用后没有新任务，已采纳章节可编辑。
 - [ ] 在相同模型、篇幅和输入下随机打乱新旧结果，盲评角色口吻、知情边界、节奏、重复和偏好。报告胜、平、负和误判，不能把作者有意改写当作 OOC。先用相同模型隔离产品变化，再单独比较候选模型。Grok 只有在端点、凭据隔离、输出质量和费用可验证后才列为实测选项。
-- [ ] 在相同环境报告 v1.2 的 30 条样本结果和低负载保存 p95（建议目标 1 秒内）。跨账号、剧透、覆盖手写和重复采纳用例必须零失败。盲评偏好胜多于负且严重冲突不增加，才扩大试用。报告中注明缺测和失败样本。
+- [ ] 在相同环境报告 v1.2 的 30 条样本结果和10、100、300 章三组的低负载保存 p95（R2 退役要求每组 ≤ 1 秒）。跨账号、剧透、覆盖手写和重复采纳用例必须零失败。盲评偏好胜多于负且严重冲突不增加，才扩大试用。报告中注明缺测和失败样本。
+
+## 存量项目切换与清理
+
+下文后端路径相对 `backend/app/`，服务文件省略 `services/`，前端相对 `frontend/src/`。执行标准以总计划的[分项条件](../../../PLAN.md#替代后删除)、[兼容期限](../../../PLAN.md#兼容期限与退役顺序)及[表迁移规则](../../../PLAN.md#数据迁移与恢复)为准。T12 先在副本验证，正式切换和删除分批排期。没有证据的编号保持冻结。
+
+### M4 副本演练和调用方改接
+
+- [ ] **清点与预演**。在 `backend/tests/test_legacy_retirement.py` 覆盖 0011 升级、空库、无版本旧库。核对 `backend/app/models/project.py` 中每张旧表、外键和实库索引。给每个项目记录原状态、目标模式、所有者核验结果、版本、行数与校验值。缺失归属、无法解释的差异及跨项目引用均阻止该项目切换。
+- [ ] **R1、R6 项目入口**。在 `backend/app/models/reading.py` 定义显式迁移状态，按需追加独立 Alembic 迁移。`api/routes/reading.py` 提供本人预览、确认和查询，`reading_context.py` 区分未迁移、绑定版本、仅本篇。仅本篇的版本戳使用项目修订和章版本，原作字段为空，验证不读取任何原作库、全局同名卡或外部检索。切换时校验预期版本，失效旧候选，重复确认只执行一次。T10 面板接入真实接口。
+- [ ] **R2、R3 记忆**。`api/routes/chapters.py` 的 GET/PUT 记忆及手动刷新、`api/routes/character_chat.py` 的近期摘要和长期剧情线、`components/editor/sidebar-chapter-memory.tsx`、`services/projects.ts` 改读有效版本。测试手改、聊天、导出、撤销及来源章已删，原始资料可恢复，过期摘要不可入模。核对 `draft_observer_service.py` 不再触发旧写。
+- [ ] **R4、R5 检索与图谱**。检查 `chapters.py` 重排对 `DocumentChunk` 的直接更新，`api/routes/ai.py` 的两类预览、问答和生成，以及 `api/routes/story_graph.py` 的实体与图谱查询。分别测关闭旧召回和关闭图谱注入。旧图谱仍有读者时，先验证独立的展示数据来源，禁止恢复保存请求内的全量重建。如仍依赖旧记忆表，把该依赖登记到 R2、R3 的阻塞项。
+- [ ] **R6 客户端**。逐项改接 `frontend/src/services/ai.ts`、`components/app-shell.tsx`、编辑器、`scripts/benchmark_replay.py` 和 `backend/app/benchmarks/live_replay_runner.py`。覆盖 `/ai/continuation/` 下的 generate、result、两种 stream 和 debug。通用 `/ai/generate`、`/ai/generate-once`、`/ai/story-qa` 保持契约，只替换取材。测试旧客户端重连、取消与任务排空。
+- [ ] **故障演练**。在复制、增量追平及切读中途分别中断。重试应无重复，版本变化应拒绝切换。验证关闭阅读开关、恢复备份并重放增量后，正文、历史、手改记忆和证据归属一致。仅本篇也须保留权限及版本校验。新增迁移时将联调演练终点从 0018 延伸至实际 head。
+
+### M4 验收后逐项执行
+
+- [ ] 在 `docs/ouki-reader-release.md` 每个编号单列负责人、待迁移总数、成功数、仅归档数、未决数、旧读写及在途任务、新路径成功数、观测起止与版本、专属指标、恢复证据、决定和下次复核日。报告只列汇总，项目映射留在受控迁移记录内。
+- [ ] 经本人确认按项目小批切换，出现越权、内容丢失或版本倒退立即停批并恢复。未迁移项目留在原路径。逐个核对 R1–R6，达到专属条件后停旧写、排空、切读。图谱展示替代作为独立验收项。
+- [ ] 满足总计划观察期和零依赖条件后，按编号单独提交旧代码、兼容分支和临时开关清理。保留契约、迁移及隔离回归，重跑后端测试、前端构建和浏览器 journey。退役期间的历史结果仍能从固定基线复现。
+- [ ] 再过一个完整发布周期后单独评审删表迁移。先处理依赖和证据映射，再处理所属表。验证空库建表、存量升级、重启、备份恢复及增量重放。未通过时保留只读副本，按总计划的复核期限登记阻塞原因。
 
 ## 2.0 之后分开立项
 
 | 主题 | 启动依据 | 首个验收结果 |
 |---|---|---|
-| 长篇检索和记忆 | 早期伏笔漏召、时点错误或成本报告明确指出原因 | 先修词法和时点过滤，再逐项试验向量、图谱融合和分卷聚合，保留能提高留出集质量的部分。|
+| 长篇检索和记忆 | 早期伏笔漏召、时点错误或成本报告明确指出原因 | 仅在阅读引擎验证词法、时点、向量或分卷聚合的增益，禁止恢复 R4、R5 旧取材分支。|
 | 桌面端 | Web 已验证两篇独立故事，导入与版本协议稳定 | 本地身份、资料与模型能离线工作。禁用外发后读取、生成、检索和后台任务均零外发，云端调用先告知内容与接收方。|
 | 可选同步 | 本地导出、恢复和版本冲突处理通过 | 同一章节双端并发编辑保留双方版本，未启用同步的资料不上传。|
 | 商业试用 | 第二章继续阅读率、干预采纳率、复用和单位成本有真实样本 | 先评估来源许可、内容范围、隐私和目标市场，再测试订阅与额度。报表同时列出中位与高用量读者的成本、试用转付费和留存，未获得数据前不定价。|
