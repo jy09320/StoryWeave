@@ -13,6 +13,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.project import Character, Project, ProjectCharacter, WorldSetting
 from app.models.user import User
+from app.schemas.canon import ImportPreview, ImportRequest
 from app.schemas.chat import AssetChatRequest
 from app.schemas.project_asset_ai import (
     ApplyAction,
@@ -30,6 +31,8 @@ from app.schemas.project_asset_ai import (
     CharacterApplyRequest,
     CharacterApplyResponse,
 )
+from app.services.canon_ingest import ingest, ingest_upload
+from app.services.canon_sources import decode_upload
 from app.services.langchain_agent.orchestrator import agent_orchestrator
 
 router = APIRouter()
@@ -37,14 +40,10 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # In-memory file store (session-scoped, no persistence needed for phase 1)
 # ---------------------------------------------------------------------------
-_file_store: dict[str, str] = {}  # file_id -> extracted_text
-
-_ALLOWED_MIME = {"text/plain", "text/markdown", "text/x-markdown"}
-_ALLOWED_EXT = {".txt", ".md"}
-_MAX_BYTES = 500_000  # 500 KB
+_file_store: dict[tuple[str, str, str], str] = {}  # legacy unbound projects only
 
 
-@router.post("/{project_id}/ai-assets/files", response_model=ProjectAssetFileUploadResponse)
+@router.post("/{project_id}/ai-assets/files", response_model=ProjectAssetFileUploadResponse | ImportPreview)
 async def upload_project_asset_file(
     project_id: str,
     file: UploadFile = File(...),
@@ -55,26 +54,12 @@ async def upload_project_asset_file(
     if not project or project.owner_id != current_user.id:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    if project.binding:
+        preview = await ingest_upload(db, current_user.id, project_id, file)
+        await db.commit()
+        return preview
     filename = file.filename or ""
-    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in _ALLOWED_EXT:
-        raise HTTPException(status_code=415, detail="Only .txt and .md files are supported in this version")
-
-    content = await file.read()
-    if len(content) > _MAX_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 500 KB)")
-
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        try:
-            text = content.decode("gbk")
-        except UnicodeDecodeError:
-            raise HTTPException(status_code=422, detail="Cannot decode file — please use UTF-8 or GBK encoding")
-
-    text = text.strip()
-    if not text:
-        raise HTTPException(status_code=422, detail="File is empty")
+    text = (await decode_upload(file)).strip()
 
     import tiktoken
     try:
@@ -84,7 +69,7 @@ async def upload_project_asset_file(
         token_estimate = len(text) // 4
 
     file_id = str(uuid.uuid4())
-    _file_store[file_id] = text
+    _file_store[current_user.id, project_id, file_id] = text
 
     return ProjectAssetFileUploadResponse(
         file_id=file_id,
@@ -122,7 +107,7 @@ async def analyze_world_setting(
     if data.source_text:
         source_parts.append(data.source_text.strip())
     for fid in (data.file_ids or []):
-        stored = _file_store.get(fid)
+        stored = _file_store.get((current_user.id, project_id, fid))
         if stored:
             source_parts.append(stored)
     combined_source = "\n\n".join(source_parts) if source_parts else None
@@ -214,7 +199,7 @@ async def analyze_characters(
     if data.source_text:
         source_parts.append(data.source_text.strip())
     for fid in (data.file_ids or []):
-        stored = _file_store.get(fid)
+        stored = _file_store.get((current_user.id, project_id, fid))
         if stored:
             source_parts.append(stored)
     combined_source = "\n\n".join(source_parts) if source_parts else None
@@ -239,7 +224,7 @@ async def analyze_characters(
 # Character apply (confirm-write)
 # ---------------------------------------------------------------------------
 
-@router.post("/{project_id}/ai-assets/characters/apply", response_model=CharacterApplyResponse)
+@router.post("/{project_id}/ai-assets/characters/apply", response_model=CharacterApplyResponse | ImportPreview)
 async def apply_character_patch(
     project_id: str,
     data: CharacterApplyRequest,
@@ -256,6 +241,20 @@ async def apply_character_patch(
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+
+    if project.binding:
+        lines = []
+        for action in data.actions:
+            details = action.model_dump(exclude_none=True, exclude={"action", "name"})
+            value = "，".join(f"{field}={value}" for field, value in details.items())
+            lines.append(f"{action.name}：{value or action.name}")
+        if not lines:
+            raise HTTPException(422, "Expected character details")
+        preview = await ingest(db, current_user.id, ImportRequest(
+            project_id=project_id, source_kind="personal", text="\n".join(lines),
+        ))
+        await db.commit()
+        return preview
 
     linked_by_name = {
         item.character.name.strip().lower(): item
@@ -354,7 +353,7 @@ async def asset_chat(
     # Combine file contents into the user message
     file_parts: list[str] = []
     for fid in (data.file_ids or []):
-        stored = _file_store.get(fid)
+        stored = _file_store.get((current_user.id, project_id, fid))
         if stored:
             file_parts.append(stored)
 
@@ -529,7 +528,7 @@ async def unified_assistant_chat(
     # Combine file contents
     file_parts: list[str] = []
     for fid in (req.file_ids or []):
-        stored = _file_store.get(fid)
+        stored = _file_store.get((current_user.id, project_id, fid))
         if stored:
             file_parts.append(stored)
 

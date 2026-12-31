@@ -9,6 +9,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.project import Character, Project, ProjectCharacter, WorldSetting
 from app.models.user import User
+from app.schemas.canon import ImportPreview, ImportRequest
 from app.schemas.project import (
     ProjectImportAnalysisResult,
     ProjectImportRequest,
@@ -22,6 +23,7 @@ from app.schemas.project import (
     WorldSettingUpsert,
 )
 from app.services.ai_service import ai_service
+from app.services.canon_ingest import ingest
 
 router = APIRouter()
 
@@ -269,7 +271,7 @@ async def upsert_project_world_setting(
     return world_setting
 
 
-@router.post("/{project_id}/import", response_model=ProjectImportResponse)
+@router.post("/{project_id}/import", response_model=ProjectImportResponse | ImportPreview)
 async def import_project_knowledge(
     project_id: str,
     data: ProjectImportRequest,
@@ -277,6 +279,10 @@ async def import_project_knowledge(
     current_user: User = Depends(get_current_user),
 ):
     project = await _require_owned_project_with_relations(project_id, current_user.id, db)
+    if project.binding:
+        preview = await ingest(db, current_user.id, ImportRequest(project_id=project_id, text=data.source_text))
+        await db.commit()
+        return preview
 
     instruction = (
         "你是小说项目资料整理助手。请从用户提供的资料中抽取当前项目可直接落库的角色与世界观信息，"

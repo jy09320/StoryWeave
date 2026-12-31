@@ -1,6 +1,8 @@
 """Private source works and the project-local changes to a pinned revision."""
 
-from sqlalchemy import Boolean, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -70,3 +72,61 @@ class StoryStartRequest(Base):
     revision_id: Mapped[str] = mapped_column(String(26))
     state_version: Mapped[int] = mapped_column(Integer)
     lookup_pending: Mapped[bool] = mapped_column(Boolean)
+
+
+class CanonSource(Base):
+    """One immutable import and its preview. Library imports survive the originating story."""
+
+    __tablename__ = "canon_sources"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    revision_id: Mapped[str] = mapped_column(ForeignKey("canon_revisions.id", ondelete="CASCADE"))
+    candidate_revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("canon_revisions.id", ondelete="CASCADE"), index=True,
+    )
+    dedup_key: Mapped[str] = mapped_column(String(64), unique=True)
+    source_kind: Mapped[str] = mapped_column(String(20))
+    source_version: Mapped[str] = mapped_column(String(200))
+    location: Mapped[str] = mapped_column(Text)
+    permission: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    text: Mapped[str] = mapped_column(Text)
+    preview: Mapped[dict] = mapped_column(JSON)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CanonEntity(Base):
+    __tablename__ = "canon_entities"
+    __table_args__ = (UniqueConstraint("library_id", "external_id"),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    library_id: Mapped[str] = mapped_column(ForeignKey("canon_libraries.id", ondelete="CASCADE"))
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    external_id: Mapped[str | None] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(String(100))
+
+
+class CanonFact(Base):
+    __tablename__ = "canon_facts"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("canon_entities.id", ondelete="CASCADE"), index=True)
+    field: Mapped[str] = mapped_column(String(100))
+    value: Mapped[str] = mapped_column(Text)
+    valid_from: Mapped[int] = mapped_column(Integer)
+    valid_until: Mapped[int | None] = mapped_column(Integer)
+    knowers: Mapped[list[str]] = mapped_column(JSON)
+
+
+class CanonEvidence(Base):
+    __tablename__ = "canon_evidence"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    source_id: Mapped[str] = mapped_column(ForeignKey("canon_sources.id", ondelete="CASCADE"), index=True)
+    fact_id: Mapped[str] = mapped_column(ForeignKey("canon_facts.id", ondelete="CASCADE"), index=True)
+    paragraph: Mapped[int] = mapped_column(Integer)
+    start: Mapped[int] = mapped_column(Integer)
+    end: Mapped[int] = mapped_column(Integer)
