@@ -168,3 +168,73 @@ async def test_alias_suggestions_and_uncertain_prose(client, story):
     assert any("别名" in conflict for conflict in preview["conflicts"])
     assert len(preview["unverified"]) == 2
     assert (await client.post(f"canon/imports/{preview['import_id']}/apply")).status_code == 409
+
+
+async def test_separate_imports_never_bind_project_rules_by_name(client, story, db):
+    pid = story["project_id"]
+    first = (await client.post("canon/imports", json=dict(project_id=pid, text="阿青：海员"))).json()
+    assert (await client.post(f"canon/imports/{first['import_id']}/apply")).status_code == 200
+    second = (await client.post("canon/imports", json=dict(project_id=pid, text="阿青的口吻：严厉"))).json()
+    assert any("同名" in message for message in second["conflicts"])
+    assert (await client.post(f"canon/imports/{second['import_id']}/apply")).status_code == 409
+    rule = (await db.scalars(select(ProjectRule).where(ProjectRule.value == "海员"))).one()
+    assert rule.subject_id == first["evidence"][0]["subject_id"]
+    assert rule.subject_id != second["proposed_rules"][0]["subject_id"]
+
+
+async def test_licensed_same_passage_distinguishes_identity_interval_and_knowledge(db, accounts, story):
+    from app.services.canon_ingest import ingest_hits
+    from app.services.canon_sources import SourceHit
+
+    hit = SourceHit(title="海灯纪", edition="小说版", location="https://example.org/book", source_version="1",
+                    permission="personal-use", text="阿青失踪。", section=3, valid_until=9,
+                    entities={"阿青": "book:a"}, knowers=["妹妹", "船长"])
+    changes = [{"entities": {"阿青": "book:b"}}, {"section": 4}, {"valid_until": 8}, {"knowers": ["妹妹"]},
+               {"knowers": ["船长", "妹妹"]}]
+    hits = [hit, *(hit.model_copy(update=change) for change in changes)]
+    previews = await ingest_hits(db, accounts[0].id, story["revision_id"], hits)
+    assert len(previews) == 5
+    evidence = [preview.evidence[0] for preview in previews]
+    assert len({e.subject_id for e in evidence}) == 2
+    assert len({e.fact_id for e in evidence}) == 5
+    assert {(e.valid_from, e.valid_until) for e in evidence} == {(3, 9), (4, 9), (3, 8)}
+    assert {tuple(sorted(e.knowers)) for e in evidence} == {("妹妹", "船长"), ("妹妹",)}
+    assert await ingest_hits(db, accounts[0].id, story["revision_id"], hits) == previews
+
+
+async def test_expired_preview_refresh_keeps_source_and_old_confirmation_stale(client, story, db, accounts):
+    from app.models.canon import CanonSource
+
+    pid = story["project_id"]
+    path = f"projects/{pid}/import"
+    payload = {"source_text": "阿青：海员"}
+    original = (await client.post(path, json=payload)).json()
+    unrelated = (await client.post(path, json={"source_text": "阿舟：船长"})).json()
+    assert (await client.post(f"canon/imports/{unrelated['import_id']}/apply")).status_code == 200
+    old = f"canon/imports/{original['import_id']}"
+    assert (await client.post(old + "/apply")).status_code == 409
+    a, b = await asyncio.gather(*(client.post(path, json=payload) for _ in range(2)))
+    fresh = a.json()
+    assert fresh == b.json() and fresh["import_id"] != original["import_id"]
+    assert fresh["state_version"] == 1 and fresh["evidence"] == original["evidence"]
+    assert len((await db.scalars(select(CanonSource))).all()) == 2
+    new = f"canon/imports/{fresh['import_id']}"
+    assert (await client.get(new, headers=auth(accounts[1]))).status_code == 404
+    assert (await client.post(new + "/apply", headers=auth(accounts[1]))).status_code == 404
+    assert (await client.get(old)).json() == original
+    assert (await client.get(new)).json() == fresh
+    assert (await client.post(old + "/apply")).status_code == 409
+    assert (await client.post(new + "/apply")).status_code == 200
+    assert (await client.post(new + "/apply")).status_code == 200
+    assert (await client.post(old + "/apply")).status_code == 409
+    assert (await client.post(path, json=payload)).json() == fresh
+    assert (await db.get(ProjectBinding, pid)).state_version == 2
+
+
+async def test_opinionated_paste_does_not_create_library_facts(client, story):
+    opinions = ["个人判断，守塔人幸存。", "我猜守塔人遇难。", "我觉得，守塔人失踪。"]
+    preview = (await client.post("canon/imports", json=dict(
+        project_id=story["project_id"], scope="library", source_kind="paste", text="".join(opinions),
+    ))).json()
+    assert preview["unverified"] == opinions
+    assert not preview["evidence"] and not preview["candidate_revision_id"]

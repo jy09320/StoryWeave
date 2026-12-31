@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.canon import (
-    CanonEntity, CanonEvidence, CanonFact, CanonLibrary, CanonRevision, CanonSource, ProjectBinding, ProjectRule,
+    CanonEntity, CanonEvidence, CanonFact, CanonLibrary, CanonRevision, CanonSource, ProjectBinding,
+    ProjectImportRefresh, ProjectRule,
 )
 from app.models.project import Project, generate_ulid
 from app.schemas.canon import EvidenceItem, ImportPreview, ImportRequest, ImportScope, ProposedRule
@@ -120,7 +121,8 @@ def _key(owner_id, project_id, revision_id, kind, hit):
     # A model reply, a personal opinion and a citation cannot impersonate each other.
     values = [owner_id, project_id, revision_id, kind, hit.source_version, hit.text]
     if kind == "licensed":
-        values.append(hit.location)
+        values.extend([hit.location, hit.permission, sorted(hit.entities.items()), hit.section,
+                       hit.valid_until, sorted(set(hit.knowers))])
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -137,6 +139,13 @@ async def _store(
     rules = [] if not project_id else (await db.scalars(
         select(ProjectRule).where(ProjectRule.project_id == project_id, ProjectRule.locked)
     )).all()
+    if project_id:
+        applied = await db.scalars(select(CanonSource.preview).where(
+            CanonSource.owner_id == library.owner_id, CanonSource.project_id == project_id,
+            CanonSource.applied, ~CanonSource.revoked,
+        ))
+        for snapshot in applied:
+            previous.extend(ImportPreview.model_validate(snapshot).evidence)
     for kind, hit in sources:
         key = _key(library.owner_id, project_id, revision_id, kind, hit)
         if key in previews:
@@ -145,7 +154,17 @@ async def _store(
         if existing:
             if existing.revoked:
                 raise HTTPException(409, "Source revoked")
-            previews[key] = ImportPreview.model_validate(existing.preview)
+            preview = ImportPreview.model_validate(existing.preview)
+            if binding and preview.state_version != binding.state_version:
+                latest = await _latest_refresh(db, existing.id)
+                if not existing.applied and (latest is None or latest.state_version != binding.state_version):
+                    latest = ProjectImportRefresh(source_id=existing.id, state_version=binding.state_version,
+                                                  conflicts=_conflicts(previous, preview.evidence, rules))
+                    db.add(latest)
+                    await db.flush()
+                if latest:
+                    preview = _refreshed(preview, latest)
+            previews[key] = preview
             continue
 
         claims, unknown = ([], [hit.text]) if kind == "model" else extract(hit.text, hit.section)
@@ -191,6 +210,7 @@ async def _ground(db, library_id, source, hit, claims: list[Claim], preview):
                    fact.valid_until, tuple(fact.knowers))] = fact
 
     additions = []
+    knowers = sorted(set(hit.knowers))
     for claim in claims:
         external = hit.entities.get(claim.name)
         if external is not None and (
@@ -206,10 +226,10 @@ async def _ground(db, library_id, source, hit, claims: list[Claim], preview):
             db.add(entity)
             entities[external] = entity
         entity = entities[external]
-        key = (entity.id, claim.field, claim.value, claim.section, hit.valid_until, tuple(hit.knowers))
+        key = (entity.id, claim.field, claim.value, claim.section, hit.valid_until, tuple(knowers))
         if key not in facts:
             fact = CanonFact(id=generate_ulid(), subject_id=entity.id, field=claim.field, value=claim.value,
-                             valid_from=claim.section, valid_until=hit.valid_until, knowers=hit.knowers)
+                             valid_from=claim.section, valid_until=hit.valid_until, knowers=knowers)
             facts[key] = fact
             additions.append(fact)
         fact = facts[key]
@@ -222,7 +242,7 @@ async def _ground(db, library_id, source, hit, claims: list[Claim], preview):
             quote=source.text[claim.start:claim.end],
         ))
         if source.project_id:
-            preview.proposed_rules.append(ProposedRule(subject_id=claim.name, field=claim.field,
+            preview.proposed_rules.append(ProposedRule(subject_id=entity.id, field=claim.field,
                                                        value=claim.value, valid_from=claim.section))
     await db.flush()
     db.add_all(additions)
@@ -256,10 +276,26 @@ def _conflicts(previous: list[EvidenceItem], current: list[EvidenceItem], rules)
     return sorted(conflicts)
 
 
-async def get_import(db: AsyncSession, owner_id: str, import_id: str, *, lock=False) -> CanonSource:
-    query = select(CanonSource).where(CanonSource.id == import_id, CanonSource.owner_id == owner_id)
+async def _latest_refresh(db: AsyncSession, source_id: str) -> ProjectImportRefresh | None:
+    return await db.scalar(select(ProjectImportRefresh).where(ProjectImportRefresh.source_id == source_id)
+                           .order_by(ProjectImportRefresh.state_version.desc()).limit(1))
+
+
+def _refreshed(preview: ImportPreview, refresh: ProjectImportRefresh) -> ImportPreview:
+    return preview.model_copy(update=dict(import_id=refresh.id, state_version=refresh.state_version,
+                                          conflicts=refresh.conflicts))
+
+
+async def get_import(
+    db: AsyncSession, owner_id: str, import_id: str, *, lock=False,
+) -> tuple[CanonSource, ImportPreview]:
+    refresh = await db.scalar(select(ProjectImportRefresh).join(CanonSource)
+                              .where(ProjectImportRefresh.id == import_id, CanonSource.owner_id == owner_id))
+    source_id = refresh.source_id if refresh else import_id
+    query = select(CanonSource).where(CanonSource.id == source_id, CanonSource.owner_id == owner_id)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        # NO KEY UPDATE keeps concurrent preview refresh FK checks compatible.
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
     source = await db.scalar(query)
     if not source or source.revoked:
         raise HTTPException(404, "Import not found")
@@ -268,13 +304,16 @@ async def get_import(db: AsyncSession, owner_id: str, import_id: str, *, lock=Fa
         binding = await _binding(db, owner_id, source.project_id)
         if binding.revision_id != source.revision_id:
             raise HTTPException(409, "Project revision changed")
-    return source
+    preview = ImportPreview.model_validate(source.preview)
+    return source, _refreshed(preview, refresh) if refresh else preview
 
 
 async def apply_import(db: AsyncSession, owner_id: str, import_id: str) -> ImportPreview:
-    source = await get_import(db, owner_id, import_id, lock=True)
-    preview = ImportPreview.model_validate(source.preview)
+    source, preview = await get_import(db, owner_id, import_id, lock=True)
     if source.applied:
+        latest = await _latest_refresh(db, source.id)
+        if latest and latest.id != import_id:
+            raise HTTPException(409, "Project rules changed since preview")
         return preview
     if not source.project_id or not preview.proposed_rules or preview.conflicts:
         raise HTTPException(409, "Expected unambiguous project rules")

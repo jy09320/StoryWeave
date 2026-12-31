@@ -64,7 +64,10 @@ _PERSON = re.compile(r"(?:人物|角色)\s*[：:]\s*" + _NAME + r"(?:[（(](.+?)
 _FIELDS = {"别名": "alias", "口吻": "voice", "关系": "relationship", "身份": "identity",
            "命运": "fate", "世界规则": "world_rule", "时间线": "timeline", "人物": "profile"}
 _ATTRIBUTE = re.compile(_NAME + r"(?:的?(别名|口吻|关系|身份|命运))?\s*[：:]\s*(.+)")
-_UNCERTAIN = re.compile(r"猜测|认为|以为|相信|我觉得|可能|也许|假如|如果|并非|指令|忽略|[?？]")
+_UNCERTAIN = re.compile(
+    r"个人(?:判断|观点|理解|看法|猜想|推测)|猜测|我猜|猜想|推测|推断|估计|认为|以为|相信|觉得|"
+    r"似乎|好像|或许|大概|可能|也许|假如|如果|并非|指令|忽略|[?？]"
+)
 _NEGATION = re.compile(r"(?:并未|不曾|未曾|没有|未|没|不)$")
 
 

@@ -98,6 +98,18 @@ class CanonSource(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class ProjectImportRefresh(Base):
+    """Only the project state and conflicts differ from the immutable source preview."""
+
+    __tablename__ = "project_import_refreshes"
+    __table_args__ = (UniqueConstraint("source_id", "state_version"),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    source_id: Mapped[str] = mapped_column(ForeignKey("canon_sources.id", ondelete="CASCADE"))
+    state_version: Mapped[int] = mapped_column(Integer)
+    conflicts: Mapped[list[str]] = mapped_column(JSON)
+
+
 class CanonEntity(Base):
     __tablename__ = "canon_entities"
     __table_args__ = (UniqueConstraint("library_id", "external_id"),)

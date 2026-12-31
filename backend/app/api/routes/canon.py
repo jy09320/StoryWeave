@@ -84,8 +84,8 @@ async def read_import(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ImportPreview:
-    source = await get_import(db, current_user.id, import_id)
-    return ImportPreview.model_validate(source.preview)
+    _, preview = await get_import(db, current_user.id, import_id)
+    return preview
 
 
 @router.post("/imports/{import_id}/apply")
