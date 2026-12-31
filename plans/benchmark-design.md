@@ -1,6 +1,6 @@
-# StoryWeave Benchmark Design
+# Ouki Benchmark Design
 
-> 本文档是 [`phase3-context-engineering-plan.md`](./phase3-context-engineering-plan.md) 的第三份配套设计稿，用于定义 StoryWeave 在长篇续写场景下的 benchmark 数据结构、评测维度、实验分组与回归流程。目标不是一次性做出完整评测平台，而是先建立一套可持续复用的基线与样本规范，避免后续优化重新退回“凭体感调 prompt”。
+> 本文档是 [`phase3-context-engineering-plan.md`](./phase3-context-engineering-plan.md) 的第三份配套设计稿，用于定义 Ouki 在长篇续写场景下的 benchmark 数据结构、评测维度、实验分组与回归流程。目标不是一次性做出完整评测平台，而是先建立一套可持续复用的基线与样本规范，避免后续优化重新退回“凭体感调 prompt”。
 
 ## 一、设计目标
 
@@ -27,7 +27,7 @@ Benchmark 体系需要先解决四件事：
 
 ## 二、适用范围
 
-本 benchmark 只面向 StoryWeave 的“章节续写”能力，尤其关注：
+本 benchmark 只面向 Ouki 的“章节续写”能力，尤其关注：
 
 1. 当前章节未写完时的承接是否自然
 2. 跨章节承接是否稳定

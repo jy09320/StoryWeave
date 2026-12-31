@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-StoryWeave continuation benchmark dataset checker and replay planner.
+Ouki continuation benchmark dataset checker and replay planner.
 
 This first version does not execute live API calls yet.
 It validates dataset structure and emits a replay plan/report skeleton
@@ -329,7 +329,7 @@ def write_report(report_dir: Path, report: dict[str, Any]) -> Path:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Validate StoryWeave benchmark datasets and emit a replay plan.")
+    parser = argparse.ArgumentParser(description="Validate Ouki benchmark datasets and emit a replay plan.")
     parser.add_argument(
         "--dataset",
         type=Path,

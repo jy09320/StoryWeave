@@ -1,6 +1,6 @@
-# StoryWeave Benchmarks
+# Ouki Benchmarks
 
-This directory stores benchmark datasets and regression reports for StoryWeave continuation experiments.
+This directory stores benchmark datasets and regression reports for Ouki continuation experiments.
 
 ## Layout
 
@@ -50,5 +50,5 @@ and run the in-container runner:
 
 ```bash
 docker compose up --build backend -d
-docker exec storyweave-backend python -m app.benchmarks.live_replay_runner --variant baseline --variant pipeline
+docker compose exec -T backend python -m app.benchmarks.live_replay_runner --variant baseline --variant pipeline
 ```

@@ -1,10 +1,10 @@
 # Phase 1 已完成总结
 
-> 基于 [`PLAN.md`](../PLAN.md)、[`plans/phase1-manual-acceptance-checklist.md`](./phase1-manual-acceptance-checklist.md)、[`plans/phase1-current-status-conclusion.md`](./phase1-current-status-conclusion.md) 与当前代码实现状态，对 StoryWeave 的第一阶段开发结果进行正式归档。
+> 基于 [`PLAN.md`](../PLAN.md)、[`plans/phase1-manual-acceptance-checklist.md`](./phase1-manual-acceptance-checklist.md)、[`plans/phase1-current-status-conclusion.md`](./phase1-current-status-conclusion.md) 与当前代码实现状态，对 Ouki 的第一阶段开发结果进行正式归档。
 
 ## 一、结论
 
-StoryWeave 当前可以正式认定：
+Ouki 当前可以正式认定：
 - **Phase 1 主链路开发已完成**
 - **Phase 1.5 体验与信息架构升级已完成**
 - **手工验收已全部通过，当前无阻塞问题**

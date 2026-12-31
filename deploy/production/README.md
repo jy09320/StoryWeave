@@ -1,6 +1,6 @@
-# StoryWeave Production Deployment
+# Ouki Production Deployment
 
-This directory contains the single-host production deployment for StoryWeave.
+This directory contains the single-host production deployment for Ouki.
 
 It uses:
 
@@ -22,12 +22,13 @@ HTTPS certificate issuance will fail.
 
 ## Recommended domain setup
 
-This deployment works well with a free subdomain such as
-`storyweave.is-a.dev`.
+For a new deployment, replace `ouki.example.com` with a domain you control.
+For an existing deployment, keep the original hostname, Compose project name,
+and database settings when upgrading to Ouki.
 
 Point the subdomain to your server with an `A` record:
 
-- Host: `storyweave`
+- Host: `ouki`
 - Value: `YOUR_SERVER_PUBLIC_IP`
 
 If you are using Cloudflare DNS, start with the record set to `DNS only` until
@@ -42,14 +43,14 @@ chmod +x deploy/production/scripts/*.sh
 ./deploy/production/scripts/init-env.sh
 ```
 
-Then edit [deploy/production/.env](/E:/Projects/story-weave/deploy/production/.env).
+Then edit `deploy/production/.env`.
 
 At minimum, update:
 
-- `APP_DOMAIN=storyweave.is-a.dev`
+- `APP_DOMAIN=ouki.example.com`
 - `ACME_EMAIL=your-email@example.com`
 - `OPENAI_API_KEY=...` or `ANTHROPIC_API_KEY=...`
-- `BACKEND_CORS_ORIGINS=https://storyweave.is-a.dev`
+- `BACKEND_CORS_ORIGINS=https://ouki.example.com`
 
 `init-env.sh` will also generate fresh values for:
 

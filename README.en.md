@@ -1,10 +1,12 @@
-# StoryWeave
+# Ouki (偶记)
 
-AI Fanfiction Writing Platform — An Immersive Creative Workspace
+AI-assisted writing for long-form fiction
+
+[2.0 fanfiction reading and writing roadmap (Chinese)](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md) · [中文](README.md)
 
 ## 📖 Project Overview
 
-StoryWeave is an AI-assisted writing platform designed specifically for fanfiction creators, dedicated to delivering an immersive and seamless creative experience. The platform deeply integrates AI capabilities into the writing workflow, enabling creators to focus on storytelling while leveraging AI for续写, rewriting, and inspiration generation.
+Ouki helps authors write original fiction and fanfiction. It tracks characters, plot threads, and worldbuilding details across chapters and helps authors draft, revise, and continue scenes.
 
 ## ✨ Core Features
 
@@ -117,7 +119,7 @@ VITE_API_BASE_URL=http://localhost:8000
 ## 📁 Project Structure
 
 ```
-story-weave/
+ouki/
 ├── backend/                 # Python FastAPI backend
 │   ├── app/
 │   │   ├── api/           # API routes

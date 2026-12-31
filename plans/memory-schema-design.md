@@ -1,4 +1,4 @@
-# StoryWeave Memory Schema 设计稿
+# Ouki Memory Schema 设计稿
 
 > 本文档是 [`phase3-context-engineering-plan.md`](./phase3-context-engineering-plan.md) 的第一份配套设计稿，聚焦 Phase 1 所需的记忆数据结构。目标是先定义稳定的数据底座，为后续抽取、聚合、检索、连续性校验与多 Agent 编排提供统一存储模型。
 

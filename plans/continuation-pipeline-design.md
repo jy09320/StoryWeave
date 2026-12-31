@@ -1,6 +1,6 @@
-# StoryWeave Continuation Pipeline 设计稿
+# Ouki Continuation Pipeline 设计稿
 
-> 本文档是 [`phase3-context-engineering-plan.md`](./phase3-context-engineering-plan.md) 的第二份配套设计稿，聚焦 Phase 3 所需的续写流水线设计。目标不是立即把多 Agent 体系一次性做完，而是先把 StoryWeave 从“上下文增强的一步直写”升级为“规划 -> 检索 -> 写作 -> 校验 -> 回写”的单链路可控流水线。
+> 本文档是 [`phase3-context-engineering-plan.md`](./phase3-context-engineering-plan.md) 的第二份配套设计稿，聚焦 Phase 3 所需的续写流水线设计。目标不是立即把多 Agent 体系一次性做完，而是先把 Ouki 从“上下文增强的一步直写”升级为“规划 -> 检索 -> 写作 -> 校验 -> 回写”的单链路可控流水线。
 
 ## 一、文档目标
 
@@ -805,7 +805,7 @@ Phase 3 第一版不要求完全实现原计划中的最终态，但应满足以
 
 ## 十四、结论
 
-StoryWeave 的下一步不该直接跳到“复杂多 Agent 协作”，而应先完成一个**单链路、可调试、可降级的续写流水线**。  
+Ouki 的下一步不该直接跳到“复杂多 Agent 协作”，而应先完成一个**单链路、可调试、可降级的续写流水线**。
 这条链路的核心不是“多模型炫技”，而是把当前已经存在的 memory、retrieval、project context、AI 生成能力收敛成稳定的工程接口。
 
 换句话说，Phase 3 第一版的关键不是“更聪明地写”，而是“更稳定地知道为什么这样写，以及哪里可能写错”。

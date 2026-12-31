@@ -1,4 +1,10 @@
-# StoryWeave Docker 一键运行说明
+# Ouki（偶记） Docker 一键运行说明
+
+## 从旧版升级
+
+Ouki 沿用原来的数据库名、容器名、数据卷和浏览器存储键。已有部署请保留原来的 `.env.docker`、访问地址和 Compose 项目名，直接在原目录执行第 2 步。
+
+如果同时更改了仓库目录名，请先用 `docker compose ls` 核对原项目名，再为下文所有 Compose 命令加上相同的 `-p` 参数。例如，原项目名为 `storyweave` 时，运行 `docker compose -p storyweave --env-file .env.docker up --build -d`。换用新的项目名会创建另一组数据卷。升级时请勿执行 `down -v`。
 
 ## 1. 准备环境变量
 将 [`./.env.docker.example`](.env.docker.example) 复制为 `.env.docker`，按需填写：
@@ -12,7 +18,7 @@
 示例：
 
 ```bash
-a copy .env.docker.example .env.docker
+cp .env.docker.example .env.docker
 ```
 
 Windows `cmd` 可使用：

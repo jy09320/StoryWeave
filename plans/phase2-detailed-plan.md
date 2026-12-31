@@ -1,6 +1,6 @@
 # Phase 2 详细规划
 
-> 本文档承接 [`plans/phase1-completed-summary.md`](./phase1-completed-summary.md) 的阶段结论，作为 StoryWeave 下一轮开发的实施规划。Phase 2 的目标不是继续横向堆功能，而是围绕创作上下文资产，增强项目可持续写作能力与 AI 上下文质量。
+> 本文档承接 [`plans/phase1-completed-summary.md`](./phase1-completed-summary.md) 的阶段结论，作为 Ouki 下一轮开发的实施规划。Phase 2 的目标不是继续横向堆功能，而是围绕创作上下文资产，增强项目可持续写作能力与 AI 上下文质量。
 
 ## 一、Phase 2 总目标
 

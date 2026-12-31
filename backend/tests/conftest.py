@@ -1,4 +1,4 @@
-"""Shared test fixtures for story-weave backend tests."""
+"""Shared test fixtures for Ouki backend tests."""
 
 from __future__ import annotations
 

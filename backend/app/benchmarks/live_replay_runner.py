@@ -22,7 +22,7 @@ VARIANTS = {"baseline", "pipeline", "pipeline-debug"}
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run StoryWeave live continuation benchmarks inside the backend container.")
+    parser = argparse.ArgumentParser(description="Run Ouki live continuation benchmarks inside the backend container.")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
     parser.add_argument("--variant", action="append", dest="variants", choices=sorted(VARIANTS))
@@ -936,7 +936,7 @@ def write_report(report_dir: Path, report: dict[str, Any]) -> Path:
 
 def render_markdown_report(report: dict[str, Any]) -> str:
     lines: list[str] = [
-        "# StoryWeave Live Benchmark Report",
+        "# Ouki Live Benchmark Report",
         "",
         f"- Generated at: `{report.get('generated_at')}`",
         f"- Dataset: `{report.get('dataset_path')}`",

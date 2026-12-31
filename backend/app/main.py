@@ -17,7 +17,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="StoryWeave - AI 同人文写作平台", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Ouki（偶记） - AI 长篇小说写作平台", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
