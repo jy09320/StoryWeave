@@ -169,3 +169,23 @@ async def test_conversational_wish_separates_reader_plan_from_character_belief(s
         ("妹妹", "initial_belief", "他死了"),
         ("story", "future_goal", "两人重逢之前，先让她查到是谁熄灭了灯"),
     ]
+
+
+@pytest.mark.parametrize("wish", [
+    "让守塔人不要遇难。", "妹妹不相信他遇难。", "让守塔人可能幸存。", "妹妹也许仍以为他死了。",
+])
+async def test_ambiguous_subject_is_never_locked_as_a_character(story, wish):
+    rules = parse_wish(StartStory(**dict(story, wish=wish)))
+    assert [(r.subject_id, r.field, r.value, r.locked) for r in rules] == [
+        ("story", "pending", wish, False),
+    ]
+
+
+async def test_wish_keeps_ordered_goals_after_fate_and_belief_in_one_sentence(story):
+    story["wish"] = "让守塔人幸存，妹妹还以为他死了，先查清谁是熄灯人，再让兄妹重逢。"
+    rules = parse_wish(StartStory(**story))
+    assert [(r.subject_id, r.field, r.value, r.locked) for r in rules] == [
+        ("守塔人", "fate", "幸存", True),
+        ("妹妹", "initial_belief", "他死了", True),
+        ("story", "future_goal", "先查清谁是熄灯人，再让兄妹重逢", False),
+    ]

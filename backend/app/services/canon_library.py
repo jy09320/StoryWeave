@@ -82,6 +82,8 @@ async def replay_start(db: AsyncSession, owner_id: str, data: StartStory) -> Sto
 _NAME = r"([\w·]{1,26}?)"
 _FATE = re.compile(r"(?:让|保留)" + _NAME + r"(幸存|活下来|失踪|遇难)(?:的结局)?")
 _BELIEF = re.compile(_NAME + r"(?:仍然|仍|还)?(?:以为|相信|认为)(.+)")
+_AMBIGUOUS_SUBJECT = re.compile(r"不|没|未|别|勿|并非|也许|或许|可能|大概|恐怕|似乎|假如|如果")
+_GOAL_START = re.compile(r"(?:^|[,，])\s*(?=先|以后|将来|最后|下一章|[^,，]+之前[,，]\s*先)")
 
 
 def parse_wish(data: StartStory) -> list[ProjectRule]:
@@ -100,20 +102,26 @@ def parse_wish(data: StartStory) -> list[ProjectRule]:
         text = sentence.rstrip("。！!；;")
         if sentence.endswith(("？", "?")) or text.startswith(("也许", "或许", "可能", "假如", "如果")):
             add("story", "pending", sentence)
-        elif text.startswith(("先", "以后", "将来", "最后", "下一章")) or "之前，先" in text:
-            add("story", "future_goal", text)
-        else:
-            for clause in re.split(r"[,，]", sentence):
-                part = clause.strip().rstrip("。！!；;")
-                if part.startswith(opening):
-                    part = "让" + part.removeprefix(opening).removesuffix("的故事")
-                if fate := _FATE.fullmatch(part):
-                    subject, value = fate.groups()
-                    add(subject, "fate", "幸存" if value == "活下来" else value, True)
-                elif belief := _BELIEF.fullmatch(part):
-                    add(belief[1], "initial_belief", belief[2], True)
-                elif clause.strip():
-                    add("story", "pending", clause.strip())
+            continue
+
+        # Keep the ordered plan intact, even when it follows a setup in the same sentence.
+        goal = _GOAL_START.search(text)
+        setup = sentence[:goal.start()] if goal else sentence
+        for clause in re.split(r"[,，]", setup):
+            part = clause.strip().rstrip("。！!；;")
+            if part.startswith(opening):
+                part = "让" + part.removeprefix(opening).removesuffix("的故事")
+            fate = _FATE.fullmatch(part)
+            belief = _BELIEF.fullmatch(part)
+            if fate and not _AMBIGUOUS_SUBJECT.search(fate[1]):
+                subject, value = fate.groups()
+                add(subject, "fate", "幸存" if value == "活下来" else value, True)
+            elif belief and not _AMBIGUOUS_SUBJECT.search(belief[1]):
+                add(belief[1], "initial_belief", belief[2], True)
+            elif clause.strip():
+                add("story", "pending", clause.strip())
+        if goal:
+            add("story", "future_goal", text[goal.end():])
     if not rules:
         add("story", "pending", data.wish)
     return rules
