@@ -232,9 +232,25 @@ async def test_expired_preview_refresh_keeps_source_and_old_confirmation_stale(c
 
 
 async def test_opinionated_paste_does_not_create_library_facts(client, story):
-    opinions = ["个人判断，守塔人幸存。", "我猜守塔人遇难。", "我觉得，守塔人失踪。"]
+    opinions = ["个人判断，守塔人幸存。", "我猜守塔人遇难。", "我觉得，守塔人失踪。", "依我看，守塔人幸存。",
+                "按照另一种说法,熄灯人就是渡船人。"]
     preview = (await client.post("canon/imports", json=dict(
         project_id=story["project_id"], scope="library", source_kind="paste", text="".join(opinions),
     ))).json()
     assert preview["unverified"] == opinions
     assert not preview["evidence"] and not preview["candidate_revision_id"]
+    structured = (await client.post("canon/imports", json=dict(
+        project_id=story["project_id"], scope="library", text="第3节，守塔人遇难。",
+    ))).json()
+    item, = structured["evidence"]
+    assert (item["name"], item["value"], item["valid_from"]) == ("守塔人", "遇难", 3)
+
+
+async def test_world_rule_and_timeline_are_not_namesakes(client, story, db):
+    pid = story["project_id"]
+    for text in ("世界规则：禁止魔法", "时间线：十年后开战"):
+        preview = (await client.post("canon/imports", json=dict(project_id=pid, text=text))).json()
+        assert preview["conflicts"] == []
+        assert (await client.post(f"canon/imports/{preview['import_id']}/apply")).status_code == 200
+    rules = (await db.scalars(select(ProjectRule).where(ProjectRule.project_id == pid))).all()
+    assert {("world_rule", "禁止魔法"), ("timeline", "十年后开战")} <= {(r.field, r.value) for r in rules}

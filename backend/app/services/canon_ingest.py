@@ -253,12 +253,14 @@ def _conflicts(previous: list[EvidenceItem], current: list[EvidenceItem], rules)
     conflicts = set()
     names = defaultdict(set)
     values = defaultdict(dict)
+    world_fields = {"world_rule", "timeline"}
     for item in [*previous, *current]:
-        names[item.name].add(item.subject_id)
+        if item.field not in world_fields:
+            names[item.name].add(item.subject_id)
         values[item.name, item.field][item.value, item.valid_from, item.valid_until] = None
     reported = set()
     for item in current:
-        if len(names[item.name]) > 1:
+        if item.field not in world_fields and len(names[item.name]) > 1:
             conflicts.add(f"{item.name}：同名，需确认身份")
         key = item.name, item.field
         if key not in reported:

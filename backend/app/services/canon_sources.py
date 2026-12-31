@@ -56,7 +56,7 @@ class Claim:
     end: int
 
 
-_SECTION = re.compile(r"^(?:第\s*)?(\d{1,9})\s*[章节回]\s*[：:]?\s*")
+_SECTION = re.compile(r"^(?:第\s*)?(\d{1,9})\s*[章节回]\s*[：:，,]?\s*")
 _NAME = r"([\w·]{1,26}?)"
 _FATE = re.compile(_NAME + r"(幸存|失踪|遇难|活下来)了?")
 _IDENTITY = re.compile(_NAME + r"就是([\w·]{1,26})")
@@ -80,10 +80,11 @@ def _parse(sentence: str) -> tuple[str, str, str] | None:
         if match[1] in {"世界规则", "时间线"}:
             return "world", _FIELDS[match[1]], match[3]
         return match[1], _FIELDS.get(match[2], "profile"), match[3]
-    clause = re.split("[，,]", sentence)[-1].strip()
-    if (match := _FATE.fullmatch(clause)) and not _NEGATION.search(match[1]):
+    # Only a recognized section marker may precede an assertion. A missing
+    # qualifier from an unknown introductory clause could reverse its meaning.
+    if (match := _FATE.fullmatch(sentence)) and not _NEGATION.search(match[1]):
         return match[1], "fate", "幸存" if match[2] == "活下来" else match[2]
-    if match := _IDENTITY.fullmatch(clause):
+    if match := _IDENTITY.fullmatch(sentence):
         return match[1], "identity", match[2]
     return None
 
