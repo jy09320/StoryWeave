@@ -19,6 +19,8 @@ from app.services import reader_stream
 from app.services.reading_context import ACCEPTED, active_chapters, resolve_context
 from app.services.story_revisions import StoryChange, write_revision
 
+_FROM_NOW = "仅从此刻起改变，保留既有历史："
+
 
 def _enabled():
     if not settings.OUKI_READER_ENABLED:
@@ -111,14 +113,29 @@ def _contradicts(clause, text):
     return False
 
 
+def _body_conflict(body, text):
+    for clause in re.split(r"[，。！？、\n]", body or ""):
+        if _contradicts(clause.strip(), text):
+            return True
+    for match in re.finditer(r"([\w·]{1,26}?)(?:已经|已)?(幸存|活下来|遇难|死去|失踪)", body or ""):
+        for fate, normalized in reader_stream._FATES.items():
+            if (normalized != reader_stream._FATES[match[2]]
+                    and re.search(re.escape(match[1]) + r"(?:已经|已|将|改为)?" + fate, text)):
+                return True
+    return False
+
+
+def _conflict(resolution, **location):
+    code = "edit_history" if resolution == "edit_history" else "history_conflict"
+    raise HTTPException(409, {"code": code, **location})
+
+
 async def _check_direction(db, ctx, chapter, text, resolution):
     text = text.strip()
     if not text:
         raise HTTPException(422, "Empty instruction")
-    if resolution == "edit_history":
-        raise HTTPException(409, {"code": "edit_history", "chapter_id": chapter.id})
     if resolution == "from_now":
-        return "仅从此刻起改变，保留既有历史：" + text
+        return _FROM_NOW + text
 
     # Only explicit contradictions. Do not treat an inferred event as history.
     active = active_chapters(chapter.project_id).c
@@ -126,25 +143,42 @@ async def _check_direction(db, ctx, chapter, text, resolution):
         active.status.in_(ACCEPTED),
         tuple_(active.order_index, active.id) <= (chapter.order_index, chapter.id),
     ).order_by(active.order_index.desc(), active.id.desc()))).all()
+    for cid, body in history:
+        if _body_conflict(body, text):
+            _conflict(resolution, chapter_id=cid)
     for fact in ctx.facts:
         if not (fact.locked and fact.name):
             continue
         if re.search(re.escape(fact.name) + r"(?:不再|不是|并非|没有|未)" + re.escape(fact.value), text):
-            raise HTTPException(409, {"code": "history_conflict", "rule_id": fact.id})
+            _conflict(resolution, rule_id=fact.id)
         if fact.field == "fate":
             for fate, normalized in reader_stream._FATES.items():
                 if normalized != fact.value and re.search(re.escape(fact.name) + r"(?:已经|已|将|改为)?" + fate, text):
-                    raise HTTPException(409, {"code": "history_conflict", "rule_id": fact.id})
-    for cid, body in history:
-        for clause in re.split(r"[，。！？、\n]", body or ""):
-            if _contradicts(clause.strip(), text):
-                raise HTTPException(409, {"code": "history_conflict", "chapter_id": cid})
-        for match in re.finditer(r"([\w·]{1,26}?)(?:已经|已)?(幸存|活下来|遇难|死去|失踪)", body or ""):
-            for fate, normalized in reader_stream._FATES.items():
-                if (normalized != reader_stream._FATES[match[2]]
-                        and re.search(re.escape(match[1]) + r"(?:已经|已|将|改为)?" + fate, text)):
-                    raise HTTPException(409, {"code": "history_conflict", "chapter_id": cid})
+                    _conflict(resolution, rule_id=fact.id)
+    if resolution == "edit_history":
+        _conflict(resolution, chapter_id=chapter.id)
     return text
+
+
+async def _check_prospective(db, chapter, plain, action, result):
+    """Revalidate against the exact insertion before any body write or job creation."""
+    if action.instruction and _body_conflict(plain, action.instruction) and action.resolution != "from_now":
+        _conflict(action.resolution, chapter_id=chapter.id)
+    following = await _next_chapter(db, chapter)
+    target = ReaderInstruction.after_id == chapter.id
+    if following:
+        target |= ReaderInstruction.chapter_id == following.id
+    pending = await db.scalars(select(ReaderInstruction).where(
+        ReaderInstruction.project_id == chapter.project_id, ReaderInstruction.consumed_by.is_(None),
+        target | ReaderInstruction.id.in_(action.stamp.instruction_ids)))
+    for item in pending:
+        if item.text.startswith(_FROM_NOW) or not _body_conflict(plain, item.text):
+            continue
+        if action.resolution != "from_now":
+            _conflict(action.resolution, chapter_id=chapter.id)
+        # This change shares the acceptance version and is reverted with it.
+        item.text = _FROM_NOW + item.text
+        result.resolved_instruction_ids.append(item.id)
 
 
 async def save_instruction(db, owner_id, run_id, data: NextInstruction) -> str:
@@ -205,6 +239,7 @@ async def _adopt(db, run, chapter, action, draft, result):
     body = chapter.plain_text or ""
     prefix = "\n".join(filter(None, (body[:cursor], text)))
     plain = "\n".join(filter(None, (prefix, body[cursor:])))
+    await _check_prospective(db, chapter, plain, action, result)
     saved = await write_revision(db, run.owner_id, StoryChange(
         run.project_id, chapter.id, action.stamp.state_version, "accept", plain_text=plain))
     result.revision_id = saved.revision_id
@@ -254,15 +289,26 @@ async def _restore_append(db, run, previous):
     await db.execute(delete(Chapter).filter_by(project_id=run.project_id, id=child.id))
 
 
-async def _undo(db, run, previous, result):
+async def _undo(db, run, previous, result, dependent_instructions):
+    added = set(dependent_instructions)
+    if previous.instruction_id:
+        added.add(previous.instruction_id)
+    if added:
+        await db.execute(delete(ReaderInstruction).where(
+            ReaderInstruction.project_id == run.project_id, ReaderInstruction.id.in_(added),
+            ReaderInstruction.consumed_by.is_(None)))
+    if not previous.revision_id:
+        # Whole-candidate redirects never changed a chapter or its memory.
+        return
+    for item in await db.scalars(select(ReaderInstruction).where(
+            ReaderInstruction.project_id == run.project_id,
+            ReaderInstruction.id.in_(previous.resolved_instruction_ids))):
+        item.text = item.text.removeprefix(_FROM_NOW)
     saved = await write_revision(db, run.owner_id, StoryChange(
         run.project_id, run.chapter_id, result.stamp.state_version, "undo"))
     result.revision_id = saved.revision_id
     await db.execute(update(ReaderInstruction).filter_by(
         project_id=run.project_id, consumed_by=previous.revision_id).values(consumed_by=None))
-    if previous.instruction_id:
-        added = await db.get(ReaderInstruction, previous.instruction_id)
-        await db.delete(added)
     if previous.created_chapter:
         await _restore_append(db, run, previous)
     # Invalidate the previous memory attempt as well as the candidate.
@@ -277,18 +323,25 @@ async def _lock_jobs(db, owner_id, project_id, run_id, previous):
     # Redirects can replace a continuation several times without changing
     # the body. Follow only this receipt chain, never unrelated candidates.
     ids = set()
+    dependent_instructions = set()
     current = previous.next_run_id if previous else run_id
     while current and current not in ids:
         ids.add(current)
         if previous is None:
             break
-        current = await db.scalar(select(ReaderReceipt.result["next_run_id"].as_string()).where(
+        redirect = await db.scalar(select(ReaderReceipt.result).where(
             ReaderReceipt.project_id == project_id, ReaderReceipt.run_id == current,
             ReaderReceipt.result["kind"].as_string() == "redirect"))
+        if not redirect:
+            break
+        if redirect.get("instruction_id"):
+            dependent_instructions.add(redirect["instruction_id"])
+        current = redirect["next_run_id"]
     # Lock in the publisher's queue -> run -> source order.
-    return (await db.scalars(select(ReadingJob.id).where(
+    jobs = (await db.scalars(select(ReadingJob.id).where(
         ReadingJob.id.in_(ids), ReadingJob.owner_id == owner_id, ReadingJob.kind == "reader",
     ).order_by(ReadingJob.id).with_for_update())).all()
+    return jobs, dependent_instructions
 
 
 async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: ReaderAction) -> ActionResult:
@@ -305,14 +358,19 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
     history = [ActionResult.model_validate(row) for row in await db.scalars(
         select(ReaderReceipt.result).filter_by(run_id=run_id))]
     undo = action.kind == "undo"
-    if undo and (len(history) != 1 or not history[0].revision_id):
+    if undo and (len(history) != 1 or not (history[0].revision_id or history[0].kind == "redirect")):
         _stale("action")
 
-    jobs = await _lock_jobs(db, owner_id, binding.project_id, run_id, history[0] if undo else None)
+    jobs, dependent = await _lock_jobs(db, owner_id, binding.project_id, run_id, history[0] if undo else None)
     run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
     ctx = await _current(db, run)
     expected = history[0].stamp if undo else ContextStamp.model_validate(run.snapshot["stamp"])
-    _validate(ctx.stamp, action.stamp, expected)
+    # For undo compare against the source action's post-state, excluding
+    # only the requirements added by its own later redirect receipts.
+    actual = ctx.stamp.model_copy(update={
+        "instruction_ids": tuple(i for i in ctx.stamp.instruction_ids if i not in dependent),
+    }) if dependent else ctx.stamp
+    _validate(actual, action.stamp, expected)
     if not undo and history:
         _stale("action")
     _position(run, action.visible_seq)
@@ -323,12 +381,16 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
     direction = None
     if action.instruction:
         direction = await _check_direction(db, ctx, chapter, action.instruction, action.resolution)
+    if action.resolution == "edit_history":
+        # An intervening draft edit can remove the conflict. A navigation
+        # choice still must never be treated as consent to save the body.
+        _conflict(action.resolution, chapter_id=chapter.id)
     if action.kind in {"save", "continue"} or action.cut_codepoints is not None:
         cursor = await _adopt(db, run, chapter, action, draft, result)
     for job_id in jobs:
         await reader_stream.cancel_run(db, owner_id, job_id)
     if undo:
-        await _undo(db, run, history[0], result)
+        await _undo(db, run, history[0], result, dependent)
     generate = False
     if action.kind == "continue":
         generate = await _continue(db, chapter, result)

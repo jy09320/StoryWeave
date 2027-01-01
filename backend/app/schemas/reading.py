@@ -85,6 +85,7 @@ class ActionResult(BaseModel):
     next_chapter_id: str | None = None
     created_chapter: bool = False
     instruction_id: str | None = None
+    resolved_instruction_ids: list[str] = Field(default_factory=list)
     consumed: int = 0
 
 

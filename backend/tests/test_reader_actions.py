@@ -259,16 +259,121 @@ async def test_history_conflict_with_accepted_letter(client, candidate):
     denied = await client.post(child + "/instructions", json=instruction)
     assert denied.status_code == 409
     assert denied.json()["error"]["details"]["chapter_id"] == view["chapter_id"]
+    edit = await client.post(child + "/instructions", json=dict(instruction, resolution="edit_history"))
+    assert edit.status_code == 409
+    assert edit.json()["error"]["details"] == {"code": "edit_history", "chapter_id": view["chapter_id"]}
+
+
+@pytest.mark.parametrize("kind", ["continue", "save", "redirect"])
+async def test_prospective_body_conflicts_before_acceptance(client, candidate, db, kind):
+    path, view = candidate
+    letter = "妹妹已经收到了信。"
+    instruction = "妹妹还没收到信"
+    assert (await client.put(path + "/draft", json=dict(
+        text=letter + "她笑了。", visible_seq=3, draft_version=0))).is_success
+    request = action(view, kind, draft_version=1, visible_seq=3)
+    if kind == "redirect":
+        request.update(cut_codepoints=len(letter), confirm_prefix=True, instruction=instruction)
+    else:
+        assert (await client.post(path + "/instructions", json=dict(
+            text=instruction, scope="next_chapter", expected_version=0))).is_success
+    conflict = await post(client, path, request, 409)
+    assert conflict["error"]["details"] == {"code": "history_conflict", "chapter_id": view["chapter_id"]}
+    edit = await post(client, path, dict(request, resolution="edit_history"), 409)
+    assert edit["error"]["details"] == {"code": "edit_history", "chapter_id": view["chapter_id"]}
+    assert not (await db.get(Chapter, view["chapter_id"])).plain_text
+    assert await db.scalar(select(func.count()).select_from(ReadingJob).filter_by(kind="memory")) == 0
+    assert await db.scalar(select(func.count()).select_from(ReadingRun)) == 1
+    approved = await post(client, path, dict(request, resolution="from_now"))
+    assert approved["revision_id"]
+    if kind != "save":
+        snapshot = (await db.get(ReadingRun, approved["next_run_id"])).snapshot
+        assert "仅从此刻起改变" in str(snapshot["instructions"])
+        assert letter in snapshot["tail"]
+    if kind == "continue":
+        await post(client, path, action(view, "undo", stamp=approved["stamp"], draft_version=1))
+        retry = await start(client, dict(project_id=view["project_id"], chapter_id=view["chapter_id"],
+                                         request_id="retry-accept"))
+        assert (await client.put(retry + "/draft", json=dict(
+            text=letter, visible_seq=0, draft_version=0))).is_success
+        denied = await post(client, retry, action((await client.get(retry)).json(), "continue",
+                            request_id="retry", draft_version=1), 409)
+        assert denied["error"]["details"]["code"] == "history_conflict"
+
+
+async def test_redirect_checks_only_retained_prefix(client, candidate):
+    path, view = candidate
+    assert (await client.put(path + "/draft", json=dict(
+        text="起雾了。妹妹已经收到了信。", visible_seq=3, draft_version=0))).is_success
+    approved = await post(client, path, action(view, "redirect", draft_version=1, visible_seq=3,
+                          cut_codepoints=4, confirm_prefix=True, instruction="妹妹还没收到信"))
+    assert approved["next_run_id"]
+
+
+async def test_edit_history_never_commits_after_draft_changes(client, candidate, db):
+    path, view = candidate
+    assert (await client.post(path + "/instructions", json=dict(
+        text="妹妹还没收到信", scope="next_chapter", expected_version=0))).is_success
+    assert (await client.put(path + "/draft", json=dict(
+        text="妹妹已经收到了信。", visible_seq=3, draft_version=0))).is_success
+    request = action(view, draft_version=1, visible_seq=3)
+    await post(client, path, request, 409)
+    assert (await client.put(path + "/draft", json=dict(
+        text="起雾了。", visible_seq=3, draft_version=1))).is_success
+    edit = await post(client, path, dict(request, draft_version=2, resolution="edit_history"), 409)
+    assert edit["error"]["details"]["code"] == "edit_history"
+    assert not (await db.get(Chapter, view["chapter_id"])).plain_text
 
 
 async def test_undo_cancels_redirected_descendant(client, candidate, db):
     path, view = candidate
+    pending = (await client.post(path + "/instructions", json=dict(
+        text="先写雾", scope="next_chapter", expected_version=0))).json()["instruction_id"]
     accepted = await post(client, path, action(view))
     child = "reading/runs/" + accepted["next_run_id"]
     child_view = (await client.get(child)).json()
     redirected = await post(client, child, action(child_view, "redirect", instruction="放慢脚步"))
     await post(client, path, action(view, "undo", stamp=accepted["stamp"]))
     assert (await db.get(ReadingJob, redirected["next_run_id"])).status == "cancelled"
+    retry = await start(client, dict(project_id=view["project_id"], chapter_id=child_view["chapter_id"],
+                                     request_id="retry-after-undo"))
+    assert (await client.get(retry)).json()["stamp"]["instruction_ids"] == [pending]
+
+
+@pytest.mark.parametrize("undo_parent", [True, False])
+async def test_undo_same_chapter_redirect_chain(client, candidate, db, undo_parent):
+    path, view = candidate
+    kept = await post(client, path, action(view, "redirect", cut_codepoints=4, confirm_prefix=True,
+                                          instruction="先写雾"))
+    child = "reading/runs/" + kept["next_run_id"]
+    child_view = (await client.get(child)).json()
+    rewrite = await post(client, child, action(child_view, "redirect", request_id="child", instruction="再写潮水"))
+    grandchild = "reading/runs/" + rewrite["next_run_id"]
+    descendant = await post(client, grandchild, action((await client.get(grandchild)).json(),
+                            "redirect", request_id="grandchild", instruction="最后停在灯塔"))
+    target, source, expected = (path, view, kept) if undo_parent else (child, child_view, rewrite)
+    request = action(source, "undo", stamp=expected["stamp"])
+    result = await post(client, target, request)
+    assert result == await post(client, target, request)
+    assert result["stamp"]["instruction_ids"] == ([] if undo_parent else [kept["instruction_id"]])
+    assert (await db.get(ReadingJob, descendant["next_run_id"])).status == "cancelled"
+    if undo_parent:
+        assert not (await db.get(Chapter, view["chapter_id"])).plain_text
+    else:
+        assert (await db.get(Chapter, view["chapter_id"])).plain_text == "灯灭了🌙"
+        assert result["revision_id"] is None
+        assert (await db.scalar(select(ReadingJob).filter_by(kind="memory"))).status == "queued"
+
+
+async def test_undo_does_not_ignore_unrelated_direction(client, candidate):
+    path, view = candidate
+    kept = await post(client, path, action(view, "redirect", cut_codepoints=4, confirm_prefix=True))
+    other = await start(client, dict(project_id=view["project_id"], chapter_id=view["chapter_id"],
+                                     request_id="independent"))
+    await post(client, other, action((await client.get(other)).json(), "redirect",
+                                   request_id="second", instruction="其他要求"))
+    conflict = await post(client, path, action(view, "undo", stamp=kept["stamp"]), 409)
+    assert "instruction_ids" in conflict["error"]["details"]["changes"]
 
 
 async def test_partial_adoption_does_not_consume_instruction(client, candidate, db, provider):
