@@ -50,7 +50,7 @@ def _asserts_identity(text: str, name: str) -> bool:
         if text[match.end():].lstrip().startswith(("？", "?")):
             continue
         prefix = text[:match.start()]
-        if re.search(r"(?:否认|并非|不相信|不确定|不知(?:道)?|难道|如果|假如|猜测|怀疑|也许|或许)[，：、“\s]*$", prefix):
+        if re.search(r"(?:否认|并非|不相信|不确定|难道|如果|假如|猜测|怀疑|也许|或许)[，：、“\s]*$", prefix):
             continue
         return True
     return False

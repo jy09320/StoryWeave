@@ -234,6 +234,7 @@ async def test_live_durable_events_and_lost_lease(client, reader, provider, isol
 @pytest.mark.parametrize("spoiler", [
     "妹妹说：“守塔人幸存了。”", "熄灯人就是渡船人。", "熄灯人的真名是渡船人。",
     "熄灯人是渡船人。", "熄灯人是谁？她早就知道，熄灯人是渡船人。",
+    pytest.param("妹妹还不知道，熄灯人就是渡船人。", id="narrator_reveals_identity"),
 ])
 async def test_unrevealed_knowledge_is_not_emitted_even_if_checker_misses_it(
     client, reader, provider, spoiler,
