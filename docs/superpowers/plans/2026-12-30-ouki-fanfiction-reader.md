@@ -341,7 +341,8 @@ assert.equal(nextRequests, 1)
 ```
 
 - [ ] 运行 `node scripts/reader-smoke.mjs reader-flow`，确认用例因没有可用阅读入口而失败。
-- [ ] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。实现文末能力开关和默认关闭行为。拦截浏览器网络请求验证阅读页不会再调用 `/ai/continuation/*`。关闭后可编辑已采纳正文，不自动降级到旧 AI。
+- [ ] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。使用 T7 已提供的能力开关。拦截浏览器网络请求验证阅读页不会再调用 `/ai/continuation/*`。关闭后可编辑已采纳正文，不自动降级到旧 AI。
+- [ ] `visible_seq` 取已渲染的最后一个正文段落序号，单独保存断线续传位置。撤销用原候选和上次操作返回的 `action.stamp`。已作废的替代稿（`superseded`）仅供对照，允许找回私人草稿，禁止再次采纳或提交指令。
 - [ ] 接入继续读、改走向、改正文、查看依据、撤销、重试。编辑已采纳章节仍用原编辑器并传 expected_version。刷新后恢复位置和草稿，自动滚动不打断选字。失败时保留原文。按账号和项目记录恢复位置，读取 resume 之前校验本人归属，切换账号后不得使用上一账号的状态。
 - [ ] 对接 T6 的项目详情 `state_version`。编辑器草稿绑定打开时的版本，旧保存回执不可清除后续输入。创建、更新、手改记忆用请求体传 `expected_version`，删除、重排、刷新记忆与批量建章用查询参数传。同步核对 `project-workspace-page.tsx`、`project-settings-page.tsx`、`unified-assistant-panel.tsx` 和 `services/ai.ts`。刷新记忆的 202 表示已排队。双标签页冲突时保留本地改文，禁止自动换用最新版重试。未绑定项目维持原协议。
 - [ ] 重跑 `node scripts/reader-smoke.mjs reader-flow`，全部通过，退出码为 0。
@@ -441,7 +442,7 @@ assert (future_hits, foreign_hits) == (0, 0)
 
 ## 联调与试用的决定依据
 
-**T12 验收环境**　新增 `backend/tests/reader_server.py`，仅测试进程装载独立数据库、两位虚构读者、固定来源和逐段模拟模型，提供正常登录流程。正式配置不注册测试接口。T9 在 `backend/app/core/config.py` 增加 `OUKI_READER_ENABLED`（默认关闭），由 `GET /api/reading/capabilities` 告知 Web，测试进程开启。关闭后禁止新读者任务，已采纳正文仍可在旧编辑器访问，已绑定项目仍执行隔离和版本检查。
+**T12 验收环境**　新增 `backend/tests/reader_server.py`，仅测试进程装载独立数据库、两位虚构读者、固定来源和逐段模拟模型，提供正常登录流程。正式配置不注册测试接口。T7 已在 `backend/app/core/config.py` 增加 `OUKI_READER_ENABLED`（默认关闭），由 `GET /api/reading/capabilities` 告知 Web，测试进程开启。关闭后禁止新读者任务，已采纳正文仍可在旧编辑器访问，已绑定项目仍执行隔离和版本检查。
 
 从仓库根运行。先按 T1 配置测试库、安装测试依赖并为根目录 Playwright 安装 Chromium。前端测试使用本地 Vite 服务（T9、T10 模拟场景只需前端服务和 Chromium），`reader-smoke.mjs` 的两个模拟场景在浏览器内拦截 API，`journey` 模式连测试后端，禁止连接生产站点。
 
