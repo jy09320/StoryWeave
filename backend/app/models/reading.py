@@ -86,3 +86,36 @@ class ReadingEvent(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("reading_runs.id", ondelete="CASCADE"), primary_key=True)
     seq: Mapped[int] = mapped_column(primary_key=True)
     payload: Mapped[dict] = mapped_column(JSON)
+
+
+class ReaderDraft(Base):
+    __tablename__ = "reader_drafts"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    run_id: Mapped[str] = mapped_column(ForeignKey("reading_runs.id", ondelete="CASCADE"), unique=True)
+    draft_version: Mapped[int]
+    visible_seq: Mapped[int]
+    text: Mapped[str]
+
+
+class ReaderInstruction(Base):
+    """A one-shot instruction targets a chapter, or its predecessor until creation."""
+
+    __tablename__ = "reader_instructions"
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"))
+    after_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"))
+    text: Mapped[str]
+    consumed_by: Mapped[str | None] = mapped_column(ForeignKey("story_revisions.id"))
+
+
+class ReaderReceipt(Base):
+    __tablename__ = "reader_receipts"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("reading_runs.id", ondelete="CASCADE"), index=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)

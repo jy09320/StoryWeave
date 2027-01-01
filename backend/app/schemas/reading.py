@@ -43,6 +43,51 @@ class ReaderEvent(BaseModel):
     reason: Literal["conflict", "interrupted"] | None = None
 
 
+class DraftUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(pattern=r"^[^\x00]*$")
+    draft_version: int = Field(ge=0)
+    visible_seq: int = Field(ge=0)
+
+
+class DraftView(DraftUpdate):
+    draft_id: str
+
+
+class NextInstruction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
+    scope: Literal["next_chapter"]
+    expected_version: int = Field(ge=0)
+    resolution: Literal["from_now", "edit_history"] | None = None
+
+
+class ReaderAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["save", "continue", "redirect", "reject", "undo"]
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00]+$")
+    stamp: ContextStamp
+    draft_version: int = Field(ge=0)
+    visible_seq: int = Field(ge=0)
+    cut_codepoints: int | None = Field(default=None, gt=0)
+    confirm_prefix: bool = False
+    confirm_unverified: bool = False
+    instruction: str | None = Field(default=None, min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
+    resolution: Literal["from_now", "edit_history"] | None = None
+
+
+class ActionResult(BaseModel):
+    kind: str
+    stamp: ContextStamp
+    revision_id: str | None = None
+    draft_id: str | None = None
+    next_run_id: str | None = None
+    next_chapter_id: str | None = None
+    created_chapter: bool = False
+    instruction_id: str | None = None
+    consumed: int = 0
+
+
 class RunView(BaseModel):
     run_id: str
     status: str
@@ -51,6 +96,8 @@ class RunView(BaseModel):
     stamp: ContextStamp
     last_seq: int
     events: list[ReaderEvent]
+    draft: DraftView | None = None
+    action: ActionResult | None = None
 
 
 class ReadingFact(BaseModel):
@@ -77,6 +124,7 @@ class ReadingContext(BaseModel):
     world: dict[str, str] = Field(default_factory=dict)
     dialogue: dict[str, list[str]] = Field(default_factory=dict)
     constraints: list[str] = Field(default_factory=list)
+    instructions: list[str] = Field(default_factory=list)
     facts: list[ReadingFact] = Field(default_factory=list)
     fact_ids: list[str] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)

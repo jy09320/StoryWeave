@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import async_session
 from app.models import Project, ReadingJob, User
-from app.models.reading import ReadingEvent, ReadingRun
-from app.schemas.reading import ReaderEvent, ReadingContext, RunView, StartRun, StoryPoint
+from app.models.reading import ReaderDraft, ReaderReceipt, ReadingEvent, ReadingRun
+from app.schemas.reading import DraftView, ReaderEvent, ReadingContext, RunView, StartRun, StoryPoint
 from app.services import reading_jobs
 from app.services.ai_service import ai_service, writer_options
 from app.services.canon_ingest import _library
@@ -166,14 +166,19 @@ async def _validate_source(db, run, *, lock=False):
         raise HTTPException(409, {"code": "stale_context", "changes": ["source_epoch"]})
 
 
-async def owned_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
+async def find_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
     query = (select(ReadingRun).join(Project, Project.id == ReadingRun.project_id)
              .join(User, User.id == ReadingRun.owner_id)
              .where(ReadingRun.id == run_id, ReadingRun.owner_id == owner_id,
-                    Project.owner_id == owner_id, User.is_active))
+                    Project.owner_id == owner_id, User.is_active).execution_options(populate_existing=True))
     run = await db.scalar(query.with_for_update(of=ReadingRun) if lock else query)
     if not run:
         raise HTTPException(404, "Run not found")
+    return run
+
+
+async def owned_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
+    run = await find_run(db, owner_id, run_id, lock=lock)
     await _validate_source(db, run, lock=lock)
     return run
 
@@ -193,14 +198,25 @@ async def start_run(db: AsyncSession, owner_id: str, request: StartRun) -> str:
     return run_id
 
 
+def draft_view(draft: ReaderDraft) -> DraftView:
+    return DraftView(draft_id=draft.id, draft_version=draft.draft_version,
+                     visible_seq=draft.visible_seq, text=draft.text)
+
+
 async def read_run(db: AsyncSession, owner_id: str, run_id: str, *, after=0, limit=None) -> RunView:
     run = await owned_run(db, owner_id, run_id)
     query = (select(ReadingEvent.payload).where(
         ReadingEvent.run_id == run_id, ReadingEvent.seq > after, ReadingEvent.seq <= run.last_seq,
     ).order_by(ReadingEvent.seq).limit(limit))
     events = (await db.scalars(query)).all()
+    draft = result = None
+    if limit is None:
+        draft = await db.scalar(select(ReaderDraft).filter_by(run_id=run_id))
+        result = await db.scalar(select(ReaderReceipt.result).filter_by(run_id=run_id)
+                                 .order_by((ReaderReceipt.result["kind"].as_string() == "undo").desc()))
     return RunView(run_id=run_id, status=run.status, project_id=run.project_id, chapter_id=run.chapter_id,
-                   stamp=run.snapshot["stamp"], last_seq=run.last_seq, events=events)
+                   stamp=run.snapshot["stamp"], last_seq=run.last_seq, events=events, action=result,
+                   draft=draft_view(draft) if draft else None)
 
 
 def _append(db, run, event):

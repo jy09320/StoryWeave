@@ -10,8 +10,8 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import async_session, get_db
 from app.models import User
-from app.schemas.reading import RunView, StartRun
-from app.services import reader_stream
+from app.schemas.reading import ActionResult, DraftUpdate, DraftView, NextInstruction, ReaderAction, RunView, StartRun
+from app.services import reader_actions, reader_stream
 
 _PRIVATE = {"Cache-Control": "private, no-store"}
 
@@ -42,6 +42,40 @@ async def result(
     run_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ) -> RunView:
     return await reader_stream.read_run(db, user.id, run_id)
+
+
+@router.get("/runs/{run_id}/draft")
+async def recover_draft(
+    run_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> DraftView:
+    return await reader_actions.read_draft(db, user.id, run_id)
+
+
+@router.put("/runs/{run_id}/draft")
+async def draft(
+    run_id: str, data: DraftUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> DraftView:
+    saved = await reader_actions.save_draft(db, user.id, run_id, data)
+    await db.commit()
+    return saved
+
+
+@router.post("/runs/{run_id}/instructions")
+async def instructions(
+    run_id: str, data: NextInstruction, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    instruction_id = await reader_actions.save_instruction(db, user.id, run_id, data)
+    await db.commit()
+    return {"instruction_id": instruction_id}
+
+
+@router.post("/runs/{run_id}/actions")
+async def actions(
+    run_id: str, data: ReaderAction, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> ActionResult:
+    result = await reader_actions.apply_action(db, user.id, run_id, data)
+    await db.commit()
+    return result
 
 
 @router.post("/runs/{run_id}/cancel")

@@ -1,0 +1,352 @@
+"""Reader decisions are staged atomically. Only write_revision changes the body."""
+
+import hashlib
+import re
+
+from fastapi import HTTPException
+from sqlalchemy import delete, select, tuple_, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models import Chapter, Project, ProjectBinding, ReadingJob
+from app.models.project import generate_ulid
+from app.models.reading import ReaderDraft, ReaderInstruction, ReaderReceipt, ReadingEvent, ReadingRun
+from app.schemas.reading import (
+    ActionResult, ContextStamp, DraftUpdate, DraftView, NextInstruction, ReaderAction, ReaderEvent,
+    StartRun, StoryPoint,
+)
+from app.services import reader_stream
+from app.services.reading_context import ACCEPTED, active_chapters, resolve_context
+from app.services.story_revisions import StoryChange, write_revision
+
+
+def _enabled():
+    if not settings.OUKI_READER_ENABLED:
+        raise HTTPException(403, "Reader disabled")
+
+
+def _stale(*changes):
+    raise HTTPException(409, {"code": "stale_context", "changes": list(changes)})
+
+
+async def _lock_project(db, owner_id, run_id):
+    # Same rows/order as lock_story, without a version check before replay.
+    run = await reader_stream.find_run(db, owner_id, run_id)
+    binding = await db.scalar(
+        select(ProjectBinding).join(Project, Project.id == ProjectBinding.project_id)
+        .where(Project.owner_id == owner_id, Project.id == run.project_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if not binding:
+        raise HTTPException(404, "Story not found")
+    return binding
+
+
+async def _current(db, run):
+    # Do not pass the old cursor: a newer, shorter body must give 409, not 422.
+    point = StoryPoint(project_id=run.project_id, chapter_id=run.chapter_id)
+    return await resolve_context(db, run.owner_id, point)
+
+
+def _validate(current: ContextStamp, *expected: ContextStamp):
+    changes = [key for key in ContextStamp.model_fields
+               if any(getattr(current, key) != getattr(stamp, key) for stamp in expected)]
+    if changes:
+        _stale(*changes)
+
+
+async def _draft(db, run_id, version):
+    draft = await db.scalar(select(ReaderDraft).filter_by(run_id=run_id).execution_options(populate_existing=True))
+    if version != (draft.draft_version if draft else 0):
+        raise HTTPException(409, {"code": "draft_conflict", "draft_version": draft.draft_version if draft else 0})
+    return draft
+
+
+async def read_draft(db: AsyncSession, owner_id: str, run_id: str) -> DraftView:
+    # A withdrawal blocks source-backed results. It cannot erase personal edits.
+    await reader_stream.find_run(db, owner_id, run_id)
+    draft = await db.scalar(select(ReaderDraft).filter_by(run_id=run_id))
+    if not draft:
+        raise HTTPException(404, "Draft not found")
+    return reader_stream.draft_view(draft)
+
+
+def _position(run, visible_seq):
+    if visible_seq > run.last_seq:
+        raise HTTPException(422, "Position outside published events")
+
+
+async def save_draft(db: AsyncSession, owner_id: str, run_id: str, data: DraftUpdate) -> DraftView:
+    run = await reader_stream.find_run(db, owner_id, run_id, lock=True)
+    _enabled()
+    _position(run, data.visible_seq)
+    draft = await _draft(db, run_id, data.draft_version)
+    if draft is None:
+        draft = ReaderDraft(run_id=run.id)
+        db.add(draft)
+    draft.text = data.text
+    draft.visible_seq = data.visible_seq
+    draft.draft_version = data.draft_version + 1
+    await db.flush()
+    return reader_stream.draft_view(draft)
+
+
+async def _next_chapter(db, chapter):
+    return await db.scalar(select(Chapter).where(
+        Chapter.project_id == chapter.project_id,
+        tuple_(Chapter.order_index, Chapter.id) > (chapter.order_index, chapter.id),
+    ).order_by(Chapter.order_index, Chapter.id).limit(1).execution_options(populate_existing=True))
+
+
+def _contradicts(clause, text):
+    if len(clause) < 2:
+        return False
+    if any(prefix + clause in text for prefix in ("取消", "撤销", "删除", "没有", "并未", "改掉")):
+        return True
+    # Compare a named action and its explicit negation (e.g. 妹妹已经收到了信 / 妹妹还没收到信).
+    for match in re.finditer(r"([\w·]{1,26}?)(?:还没(?:有)?|没有|尚未|并未|从未)([\w·]+)", text):
+        subject, event = match.groups()
+        if re.sub("已经|已|了", "", clause) == subject + event.replace("了", ""):
+            return True
+    return False
+
+
+async def _check_direction(db, ctx, chapter, text, resolution):
+    text = text.strip()
+    if not text:
+        raise HTTPException(422, "Empty instruction")
+    if resolution == "edit_history":
+        raise HTTPException(409, {"code": "edit_history", "chapter_id": chapter.id})
+    if resolution == "from_now":
+        return "仅从此刻起改变，保留既有历史：" + text
+
+    # Only explicit contradictions. Do not treat an inferred event as history.
+    active = active_chapters(chapter.project_id).c
+    history = (await db.execute(select(active.id, active.plain_text).where(
+        active.status.in_(ACCEPTED),
+        tuple_(active.order_index, active.id) <= (chapter.order_index, chapter.id),
+    ).order_by(active.order_index.desc(), active.id.desc()))).all()
+    for fact in ctx.facts:
+        if not (fact.locked and fact.name):
+            continue
+        if re.search(re.escape(fact.name) + r"(?:不再|不是|并非|没有|未)" + re.escape(fact.value), text):
+            raise HTTPException(409, {"code": "history_conflict", "rule_id": fact.id})
+        if fact.field == "fate":
+            for fate, normalized in reader_stream._FATES.items():
+                if normalized != fact.value and re.search(re.escape(fact.name) + r"(?:已经|已|将|改为)?" + fate, text):
+                    raise HTTPException(409, {"code": "history_conflict", "rule_id": fact.id})
+    for cid, body in history:
+        for clause in re.split(r"[，。！？、\n]", body or ""):
+            if _contradicts(clause.strip(), text):
+                raise HTTPException(409, {"code": "history_conflict", "chapter_id": cid})
+        for match in re.finditer(r"([\w·]{1,26}?)(?:已经|已)?(幸存|活下来|遇难|死去|失踪)", body or ""):
+            for fate, normalized in reader_stream._FATES.items():
+                if (normalized != reader_stream._FATES[match[2]]
+                        and re.search(re.escape(match[1]) + r"(?:已经|已|将|改为)?" + fate, text)):
+                    raise HTTPException(409, {"code": "history_conflict", "chapter_id": cid})
+    return text
+
+
+async def save_instruction(db, owner_id, run_id, data: NextInstruction) -> str:
+    binding = await _lock_project(db, owner_id, run_id)
+    _enabled()
+    run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
+    if binding.state_version != data.expected_version:
+        _stale("state_version")
+    ctx = await _current(db, run)
+    _validate(ctx.stamp, ContextStamp.model_validate(run.snapshot["stamp"]))
+    chapter = await db.get(Chapter, run.chapter_id, populate_existing=True)
+    text = await _check_direction(db, ctx, chapter, data.text, data.resolution)
+    following = await _next_chapter(db, chapter)
+    # The current chapter's stamp stays valid. Pending instructions are part
+    # of the target's stamp even before any chapter text has been written.
+    target = dict(project_id=run.project_id, chapter_id=following.id if following else None,
+                  after_id=None if following else chapter.id, text=text, consumed_by=None)
+    existing = await db.scalar(select(ReaderInstruction.id).filter_by(**target))
+    if existing:
+        return existing
+    instruction = ReaderInstruction(**target)
+    db.add(instruction)
+    await db.flush()
+    return instruction.id
+
+
+async def _candidate(db, run, action, draft):
+    # A terminal event contains no paragraph. The last displayed paragraph
+    # and the following done event therefore represent the same full text.
+    events = [ReaderEvent.model_validate(payload) for payload in await db.scalars(
+        select(ReadingEvent.payload).where(ReadingEvent.run_id == run.id, ReadingEvent.seq <= action.visible_seq)
+        .order_by(ReadingEvent.seq))]
+    if draft and draft.visible_seq != action.visible_seq:
+        raise HTTPException(409, {"code": "draft_conflict", "visible_seq": draft.visible_seq})
+    segments = [event for event in events if event.kind in {"segment", "unverified"}]
+    text = draft.text if draft else "\n".join(event.text for event in segments)
+    cut = action.cut_codepoints
+    if cut is not None:
+        if cut > len(text):
+            raise HTTPException(422, "Cut outside visible text")
+        if not action.confirm_prefix:
+            raise HTTPException(409, {"code": "confirm_prefix"})
+        text = text[:cut]
+    if not text.strip():
+        raise HTTPException(422, "No visible content")
+    if not action.confirm_unverified and any(event.kind == "unverified" for event in segments):
+        raise HTTPException(409, {"code": "confirm_unverified"})
+    complete = run.status == "done" and action.visible_seq >= run.last_seq - 1 and cut is None
+    return text, complete
+
+
+async def _adopt(db, run, chapter, action, draft, result):
+    text, complete = await _candidate(db, run, action, draft)
+    if chapter.content and not chapter.plain_text:
+        raise HTTPException(409, {"code": "edit_history", "chapter_id": chapter.id})
+    # A candidate is the insertion only. Never interpolate drafts into HTML.
+    cursor = run.snapshot["point"]["cursor"]
+    body = chapter.plain_text or ""
+    prefix = "\n".join(filter(None, (body[:cursor], text)))
+    plain = "\n".join(filter(None, (prefix, body[cursor:])))
+    saved = await write_revision(db, run.owner_id, StoryChange(
+        run.project_id, chapter.id, action.stamp.state_version, "accept", plain_text=plain))
+    result.revision_id = saved.revision_id
+    if complete and action.stamp.instruction_ids:
+        consumed = await db.scalars(update(ReaderInstruction).where(
+            ReaderInstruction.project_id == run.project_id, ReaderInstruction.consumed_by.is_(None),
+            ReaderInstruction.id.in_(action.stamp.instruction_ids),
+        ).values(consumed_by=saved.revision_id).returning(ReaderInstruction.id))
+        result.consumed = len(consumed.all())
+    return len(prefix)
+
+
+async def _continue(db, chapter, result):
+    following = await _next_chapter(db, chapter)
+    if not following:
+        index = chapter.order_index + 1
+        following = Chapter(project_id=chapter.project_id, order_index=index, title=f"第{index}章")
+        result.created_chapter = True
+        db.add(following)
+        await db.flush()
+    await db.execute(update(ReaderInstruction).filter_by(project_id=chapter.project_id, after_id=chapter.id)
+                     .values(chapter_id=following.id, after_id=None))
+    result.next_chapter_id = following.id
+    return not (following.plain_text or following.content)
+
+
+async def _restore_append(db, run, previous):
+    # Only remove the auto-created placeholder. Retain the chapter if an
+    # editor, worker or reader established any history under its identity.
+    child = await db.get(Chapter, previous.next_chapter_id, with_for_update=True, populate_existing=True)
+    if (not child or child.project_id != run.project_id or child.title != f"第{child.order_index}章"
+            or child.plain_text or child.content or child.notes or child.summary or child.status != "draft"):
+        return
+    child_run = await reader_stream.find_run(db, run.owner_id, previous.next_run_id, lock=True)
+    if child_run.chapter_id != child.id or child_run.status != "cancelled":
+        return
+    if (await db.scalar(select(ReaderDraft.id).filter_by(run_id=child_run.id))
+            or await db.scalar(select(ReaderReceipt.request_id).filter_by(run_id=child_run.id))
+            or await db.scalar(select(ReadingEvent.seq).where(
+                ReadingEvent.run_id == child_run.id, ReadingEvent.payload["text"].as_string().is_not(None)))
+            or await db.scalar(select(ReadingRun.id).where(
+                ReadingRun.chapter_id == child.id, ReadingRun.id != child_run.id))
+            or await db.scalar(select(ReaderInstruction.id).filter_by(after_id=child.id))):
+        return
+    await db.execute(update(ReaderInstruction).filter_by(project_id=run.project_id, chapter_id=child.id)
+                     .values(chapter_id=None, after_id=run.chapter_id))
+    await db.execute(delete(Chapter).filter_by(project_id=run.project_id, id=child.id))
+
+
+async def _undo(db, run, previous, result):
+    saved = await write_revision(db, run.owner_id, StoryChange(
+        run.project_id, run.chapter_id, result.stamp.state_version, "undo"))
+    result.revision_id = saved.revision_id
+    await db.execute(update(ReaderInstruction).filter_by(
+        project_id=run.project_id, consumed_by=previous.revision_id).values(consumed_by=None))
+    if previous.instruction_id:
+        added = await db.get(ReaderInstruction, previous.instruction_id)
+        await db.delete(added)
+    if previous.created_chapter:
+        await _restore_append(db, run, previous)
+    # Invalidate the previous memory attempt as well as the candidate.
+    await db.execute(update(ReadingJob).where(
+        ReadingJob.owner_id == run.owner_id, ReadingJob.kind == "memory",
+        ReadingJob.key == f"{run.project_id}:{result.stamp.state_version}",
+        ReadingJob.status.in_(("queued", "running")),
+    ).values(status="cancelled"))
+
+
+async def _lock_jobs(db, owner_id, project_id, run_id, previous):
+    # Redirects can replace a continuation several times without changing
+    # the body. Follow only this receipt chain, never unrelated candidates.
+    ids = set()
+    current = previous.next_run_id if previous else run_id
+    while current and current not in ids:
+        ids.add(current)
+        if previous is None:
+            break
+        current = await db.scalar(select(ReaderReceipt.result["next_run_id"].as_string()).where(
+            ReaderReceipt.project_id == project_id, ReaderReceipt.run_id == current,
+            ReaderReceipt.result["kind"].as_string() == "redirect"))
+    # Lock in the publisher's queue -> run -> source order.
+    return (await db.scalars(select(ReadingJob.id).where(
+        ReadingJob.id.in_(ids), ReadingJob.owner_id == owner_id, ReadingJob.kind == "reader",
+    ).order_by(ReadingJob.id).with_for_update())).all()
+
+
+async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: ReaderAction) -> ActionResult:
+    binding = await _lock_project(db, owner_id, run_id)
+    digest = hashlib.sha256(action.model_dump_json().encode()).hexdigest()
+    receipt = await db.get(ReaderReceipt, (binding.project_id, action.request_id))
+    if receipt:
+        if receipt.run_id != run_id or receipt.payload_hash != digest:
+            raise HTTPException(409, {"code": "request_mismatch"})
+        return ActionResult.model_validate(receipt.result)
+    _enabled()
+    if action.kind != "redirect" and (action.cut_codepoints is not None or action.instruction is not None):
+        raise HTTPException(422, "Only redirect can change the candidate or keep a prefix")
+    history = [ActionResult.model_validate(row) for row in await db.scalars(
+        select(ReaderReceipt.result).filter_by(run_id=run_id))]
+    undo = action.kind == "undo"
+    if undo and (len(history) != 1 or not history[0].revision_id):
+        _stale("action")
+
+    jobs = await _lock_jobs(db, owner_id, binding.project_id, run_id, history[0] if undo else None)
+    run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
+    ctx = await _current(db, run)
+    expected = history[0].stamp if undo else ContextStamp.model_validate(run.snapshot["stamp"])
+    _validate(ctx.stamp, action.stamp, expected)
+    if not undo and history:
+        _stale("action")
+    _position(run, action.visible_seq)
+    draft = await _draft(db, run_id, action.draft_version)
+    result = ActionResult(kind=action.kind, stamp=ctx.stamp, draft_id=draft.id if draft else None)
+    chapter = await db.get(Chapter, run.chapter_id, populate_existing=True)
+    cursor = run.snapshot["point"]["cursor"]
+    direction = None
+    if action.instruction:
+        direction = await _check_direction(db, ctx, chapter, action.instruction, action.resolution)
+    if action.kind in {"save", "continue"} or action.cut_codepoints is not None:
+        cursor = await _adopt(db, run, chapter, action, draft, result)
+    for job_id in jobs:
+        await reader_stream.cancel_run(db, owner_id, job_id)
+    if undo:
+        await _undo(db, run, history[0], result)
+    generate = False
+    if action.kind == "continue":
+        generate = await _continue(db, chapter, result)
+        cursor = None
+    elif action.kind == "redirect":
+        generate = True
+        result.next_chapter_id = chapter.id
+        if direction:
+            result.instruction_id = generate_ulid()
+            db.add(ReaderInstruction(id=result.instruction_id, project_id=run.project_id,
+                                     chapter_id=chapter.id, text=direction))
+    await db.flush()
+    if generate:
+        result.next_run_id = await reader_stream.start_run(db, owner_id, StartRun(
+            project_id=run.project_id, chapter_id=result.next_chapter_id, cursor=cursor,
+            pov_id=run.snapshot["point"]["pov_id"], request_id=generate_ulid()))
+    result.stamp = (await _current(db, run)).stamp
+    db.add(ReaderReceipt(project_id=run.project_id, request_id=action.request_id, run_id=run.id,
+                         payload_hash=digest, result=result.model_dump(mode="json")))
+    await db.flush()
+    return result

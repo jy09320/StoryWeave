@@ -6,14 +6,14 @@ import re
 from collections import defaultdict
 
 from fastapi import HTTPException
-from sqlalchemy import case, select
+from sqlalchemy import case, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.canon import (
     CanonEntity, CanonEvidence, CanonFact, CanonLibrary, CanonRevision, CanonSource, ProjectBinding, ProjectRule,
 )
 from app.models.project import Chapter, Project
-from app.models.reading import StoryHead, StoryRevision
+from app.models.reading import ReaderInstruction, StoryHead, StoryRevision
 from app.schemas.reading import ContextStamp, ReadingContext, ReadingFact, StoryPoint
 from app.services.canon_ingest import lineage
 from app.services.canon_refresh import source_epoch
@@ -249,6 +249,17 @@ def active_chapters(project_id):
 ACCEPTED = ("done", "accepted", "completed", "published")
 
 
+async def _instructions(db, point, order_index):
+    previous = (select(Chapter.id).where(
+        Chapter.project_id == point.project_id,
+        tuple_(Chapter.order_index, Chapter.id) < (order_index, point.chapter_id),
+    ).order_by(Chapter.order_index.desc(), Chapter.id.desc()).limit(1).scalar_subquery())
+    return (await db.execute(select(ReaderInstruction.id, ReaderInstruction.text).where(
+        ReaderInstruction.project_id == point.project_id, ReaderInstruction.consumed_by.is_(None),
+        (ReaderInstruction.chapter_id == point.chapter_id) | (ReaderInstruction.after_id == previous),
+    ).order_by(ReaderInstruction.id))).all()
+
+
 async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) -> ReadingContext:
     chapters = active_chapters(point.project_id)
     active = chapters.c
@@ -275,9 +286,11 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
     # Legacy ChapterVersion rows are historical snapshots, not the active text.
     digest = row.chapter_revision_id or hashlib.sha256(
         json.dumps([row.content or "", plain], ensure_ascii=False).encode()).hexdigest()
+    instructions = await _instructions(db, point, row.order_index)
     stamp = ContextStamp(
         revision_id=row.revision_id, state_version=row.state_version, chapter_revision_id=digest,
         source_epoch=await source_epoch(db, owner_id, point.project_id),
+        instruction_ids=tuple(item.id for item in instructions),
     )
     prior = await db.scalars(
         select(active.plain_text).where(
@@ -289,6 +302,7 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
     )
     texts = [t for t in prior if t] + [plain[:cursor]]
     ctx = ReadingContext(stamp=stamp, point=point.model_copy(update={"cursor": cursor}),
+                         instructions=[item.text for item in instructions],
                          title=row.title, edition=row.edition, tail="\n".join(texts[-2:]).strip())
     cutoff = row.canon_cutoff or 0
     if row.divergence_at is not None:
@@ -307,6 +321,7 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
     # Reject torn reads before any consumer builds a prompt, without holding
     # a row lock over the caller's model request.
     if (await source_epoch(db, owner_id, point.project_id) != stamp.source_epoch
+            or await _instructions(db, point, row.order_index) != instructions
             or (await db.execute(position)).one_or_none() != row):
         raise HTTPException(409, {"code": "stale_context"})
     return ctx
@@ -322,6 +337,7 @@ def reading_prompt(ctx: ReadingContext) -> str:
         "原作": [ctx.title, ctx.edition], "视角": ctx.point.pov_id,
         "依据": [fact.model_dump() for fact in model_facts(ctx)],
         "未来安排": [] if ctx.point.pov_id else ctx.constraints,
+        "本章写作要求（不得改变已发生的事实或角色知情范围）": ctx.instructions,
         "正文承接点": ctx.tail,
     }
     return (
