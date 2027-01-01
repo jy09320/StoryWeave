@@ -15,6 +15,7 @@ interface ModelPickerDialogProps {
   availableModels: AIModelOption[]
   isLoadingModels: boolean
   hasSavedRuntimeKey?: boolean
+  hideSettingsLink?: boolean
   onRefresh: () => void
   onSelect: (modelId: string) => void
 }
@@ -56,6 +57,7 @@ export function ModelPickerDialog({
   availableModels,
   isLoadingModels,
   hasSavedRuntimeKey = true,
+  hideSettingsLink = false,
   onRefresh,
   onSelect,
 }: ModelPickerDialogProps) {
@@ -136,12 +138,12 @@ export function ModelPickerDialog({
                 {isLoadingModels ? <Spinner className="size-4 animate-spin" /> : null}
                 {isLoadingModels ? '获取中...' : '刷新模型列表'}
               </Button>
-              <Link
+              {!hideSettingsLink && <Link
                 to="/settings"
                 className="inline-flex h-9 items-center justify-center rounded-md border border-border px-3 text-sm text-foreground transition hover:bg-muted"
               >
                 设置中心
-              </Link>
+              </Link>}
             </div>
           </div>
 

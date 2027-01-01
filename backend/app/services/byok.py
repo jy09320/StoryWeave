@@ -130,14 +130,13 @@ async def provider_session(client):
     """Credentials live only for the request. Never log SDK error bodies."""
     from anthropic import APIError as AnthropicError
     from openai import APIError as OpenAIError
-    from app.services.llm_error_wrapper import wrap_llm_error
+    from app.services.llm_error_wrapper import ProviderFailure
 
     try:
         yield client
     except (OpenAIError, AnthropicError, httpx.HTTPError) as exc:
         if isinstance(exc.__cause__, HTTPException):
             raise exc.__cause__ from None
-        status = getattr(exc, "status_code", None)
-        raise HTTPException(429 if status == 429 else 502, wrap_llm_error(exc)) from None
+        raise ProviderFailure(exc) from None
     finally:
         await client.close()

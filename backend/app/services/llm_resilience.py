@@ -15,6 +15,8 @@ import logging
 import time
 from typing import Any, AsyncIterator, Callable, TypeVar
 
+from app.services.llm_error_wrapper import ProviderFailure
+
 logger = logging.getLogger(__name__)
 
 # -- Constants --
@@ -118,6 +120,8 @@ class StreamMonitor:
 def is_transient_error(error: Exception) -> bool:
     """Check if an error is transient and worth retrying."""
     text = str(error).lower()
+    if isinstance(error, ProviderFailure):
+        return error.kind in {"throttled", "connection", "upstream"}
     # Check status codes
     status = getattr(error, "status_code", None)
     if status in _TRANSIENT_STATUS_CODES:

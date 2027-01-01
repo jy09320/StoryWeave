@@ -6,7 +6,7 @@ An open-source fanfiction writing tool. Self-host Ouki and bring your own model 
 
 ## 📖 Project Overview
 
-Use the current editor to develop characters, draft chapters and revise scenes. The reader UI, character card imports and short story mode are on the [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md). The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
+Use the current editor to develop characters, draft chapters and revise scenes. Self-hosted installs can enable the reader. Character card imports and short story mode are on the [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md). The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
 
 ## ✨ Core Features
 
@@ -72,7 +72,9 @@ macOS / Linux with OpenSSL
 sh scripts/start.sh
 ```
 
-The first run creates private database and JWT secrets, builds images, applies migrations, and waits for all three services. Open [127.0.0.1:3001](http://127.0.0.1:3001), register, and activate a personal configuration with a trusted OpenAI-compatible endpoint, key and model. Create a project and try continuing a chapter. Your provider may charge for calls.
+The first run creates private database and JWT secrets, builds images, applies migrations, and waits for all three services. Open [127.0.0.1:3001](http://127.0.0.1:3001), register and start editing without a key.
+
+If the reader is enabled, enter the source title and your story idea on the dashboard. Choose an edition if prompted. When you start reading, enter a trusted OpenAI-compatible endpoint, model ID and personal key in the setup dialog. Saving your first configuration activates it. The optional connection test and generation may incur provider charges. Return to your draft and start reading again. You can edit the first passage before accepting it. Unverified passages require explicit confirmation.
 
 **Keys are stored in plaintext in the server database.** Administrators and people with backup access may be able to read them. Prefer self-hosting with a separate, revocable key with a spending limit.
 

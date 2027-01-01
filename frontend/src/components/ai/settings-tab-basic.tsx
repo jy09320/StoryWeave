@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Spinner, PencilSimple, Plus, HardDrives, Star, Trash, X } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
+import { ModelPickerDialog } from '@/components/ai/model-picker-dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -84,7 +85,8 @@ function classifyModel(modelId: string): ModelCategory {
 
 const CATEGORY_ORDER: ModelCategory[] = ['大语言模型', '视觉模型', '全模态模型', '向量模型', '其他']
 
-export function SettingsTabBasic() {
+export function SettingsTabBasic({ setup = false, firstConfig = false }: { setup?: boolean; firstConfig?: boolean }) {
+  const [picker, setPicker] = useState(false)
   const runtimeSettingsQuery = useQuery({
     queryKey: ['ai-runtime-settings'],
     queryFn: getAIRuntimeSettings,
@@ -96,9 +98,11 @@ export function SettingsTabBasic() {
   })
 
   const presets = useQuery({ queryKey: ['model-provider-presets'], queryFn: listProviders })
-  const [form, setForm] = useState<ConfigFormState>(emptyFormState)
+  const [form, setForm] = useState<ConfigFormState>(firstConfig
+    ? { ...emptyFormState, name: '我的模型', provider: 'openai_compatible', modelId: '' }
+    : emptyFormState)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [showForm, setShowForm] = useState(false)
+  const [showForm, setShowForm] = useState(firstConfig)
   const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
   const [isLoadingModels, setIsLoadingModels] = useState(false)
   const [probe, setProbe] = useState<AIRuntimeCapabilityCheckResponse | null>(readAIRuntimeCapabilitySnapshot)
@@ -197,7 +201,8 @@ export function SettingsTabBasic() {
       const snapshot = { ...result, config_id: config.id, config_updated_at: config.updated_at }
       saveAIRuntimeCapabilitySnapshot(snapshot)
       setProbe(snapshot)
-      toast.success('已完成运行时能力检测')
+      if (result.text_generation.status === 'available') toast.success('连接成功')
+      else toast.error(result.text_generation.detail || '连接测试失败，请检查配置。')
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : '运行时能力检测失败')
@@ -208,7 +213,7 @@ export function SettingsTabBasic() {
 
   function handleNew() {
     setEditingId(null)
-    setForm(emptyFormState)
+    setForm(setup ? { ...emptyFormState, provider: 'openai_compatible', modelId: '', name: '我的模型' } : emptyFormState)
     setAvailableModels([])
     setShowForm(true)
   }
@@ -227,6 +232,7 @@ export function SettingsTabBasic() {
   }
 
   function handleCancel() {
+    setPicker(false)
     setShowForm(false)
     setEditingId(null)
     setForm(emptyFormState)
@@ -260,11 +266,13 @@ export function SettingsTabBasic() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    event.stopPropagation()
 
     const name = form.name.trim()
     const modelId = form.modelId.trim()
     const apiKey = form.apiKey.trim()
 
+    if (createMutation.isPending || patchMutation.isPending) return
     if (!name) {
       toast.error('请填写配置名称')
       return
@@ -304,6 +312,7 @@ export function SettingsTabBasic() {
 
   function handleCheckCapabilities() {
     if (activeConfig) {
+      resetProbe()
       capabilityMutation.mutate(activeConfig)
     }
   }
@@ -342,14 +351,15 @@ export function SettingsTabBasic() {
   }
 
   const configs = configsQuery.data ?? []
+  const starting = setup && showForm && !configs.length
   const isSaving = createMutation.isPending || patchMutation.isPending
 
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_360px]">
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_360px] [&>*]:min-w-0">
       {/* Left: config list + form */}
-      <div className="space-y-4">
+      <div className={starting ? "space-y-4 xl:col-span-2" : "space-y-4"}>
         {/* Config list card */}
-        <Card className="border border-border bg-card/95 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+        <Card className={starting ? "hidden" : "border border-border bg-card/95 shadow-[0_1px_3px_rgba(0,0,0,0.03)]"}>
           <CardHeader>
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -365,7 +375,7 @@ export function SettingsTabBasic() {
           <CardContent>
             {configs.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-muted/20 p-8 text-center text-sm text-muted-foreground">
-                还没有任何配置，点击「新增配置」创建第一个 API 配置。
+                {showForm ? '请填写服务商提供的地址、模型 ID 和 API Key。' : '还没有任何配置，点击「新增配置」创建第一个 API 配置。'}
               </div>
             ) : (
               <div className="space-y-2">
@@ -498,7 +508,7 @@ export function SettingsTabBasic() {
                   </div>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
+                <div className={starting ? "grid gap-4" : "grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px]"}>
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground/85" htmlFor="config-base-url">
                       Base URL
@@ -514,7 +524,7 @@ export function SettingsTabBasic() {
                     />
                   </div>
 
-                  <div className="space-y-2">
+                  <div className={starting ? "hidden" : "space-y-2"}>
                     <label className="text-sm font-medium text-foreground/85">可用模型</label>
                     <Button
                       variant="outline"
@@ -525,6 +535,7 @@ export function SettingsTabBasic() {
                     >
                       {isLoadingModels ? '获取中...' : '刷新模型列表'}
                     </Button>
+                    {canLoadModels && <Button type="button" variant="link" onClick={() => setPicker(true)}>选择模型</Button>}
                     {!canLoadModels ? (
                       <div className="text-xs leading-5 text-muted-foreground">
                         {form.provider === 'anthropic' ? '请手动填写模型 ID。' : '保存后可在编辑时刷新列表。'}
@@ -610,13 +621,17 @@ export function SettingsTabBasic() {
                   </Button>
                 </div>
               </form>
+              <ModelPickerDialog open={picker} onOpenChange={setPicker} hideSettingsLink
+                selectedModelId={form.modelId} availableModels={availableModels} isLoadingModels={isLoadingModels}
+                hasSavedRuntimeKey={canLoadModels} onRefresh={handleLoadModels}
+                onSelect={modelId => { setForm(prev => ({ ...prev, modelId })); setPicker(false) }} />
             </CardContent>
           </Card>
         ) : null}
       </div>
 
       {/* Right: active config + capabilities */}
-      <div className="space-y-4">
+      <div className={starting ? "hidden" : "space-y-4"}>
         <Card className="border border-border bg-card/95 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
           <CardHeader>
             <div className="flex items-start justify-between gap-3">
@@ -629,9 +644,9 @@ export function SettingsTabBasic() {
                 variant="outline"
                 size="sm"
                 onClick={handleCheckCapabilities}
-                disabled={capabilityMutation.isPending || !activeConfig?.api_key_masked}
+                disabled={showForm || isSaving || capabilityMutation.isPending || !activeConfig?.api_key_masked}
               >
-                {capabilityMutation.isPending ? '检测中...' : '检测能力'}
+                {capabilityMutation.isPending ? '检测中...' : setup ? '测试连接' : '检测能力'}
               </Button>
             </div>
             <CardDescription>
@@ -665,13 +680,15 @@ export function SettingsTabBasic() {
                   已检测 {capabilityResult.provider} / {capabilityResult.model_id}
                   <span className="ml-2">{new Date(capabilityResult.checked_at).toLocaleString('zh-CN')}</span>
                 </div>
+                {setup && capabilityResult.text_generation.status === 'available' &&
+                  <p role="status" className="text-sm text-primary">连接成功，可以返回草稿继续试读。</p>}
                 <CapabilityRow label="文本生成" item={capabilityResult.text_generation} />
                 <CapabilityRow label="结构化助手" item={capabilityResult.structured_output} />
                 <CapabilityRow label="Tool Calling" item={capabilityResult.tool_calling} />
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-sm leading-6 text-muted-foreground">
-                保存配置后点击「检测能力」，可验证该模型是否支持文本生成与结构化输出。
+                保存配置后点击「{setup ? '测试连接' : '检测能力'}」，可验证该模型是否支持文本生成与结构化输出。
               </div>
             )}
           </CardContent>

@@ -389,3 +389,15 @@ async def test_real_timeout_keeps_unverified_text_but_failed_recheck_does_not(
     result = (await client.get(path)).json()
     assert [e["kind"] for e in result["events"]] == ["progress", "unverified", "blocked"]
     assert "修复文本" not in str(result) and SECRET not in str(result)
+
+
+async def test_provider_error_in_stream_exposes_only_safe_reason(client, reader, provider):
+    failure = RuntimeError(SECRET)
+    failure.status_code = 429
+    failure.code = "insufficient_quota"
+    provider.chunks = [failure]
+    path = await start(client, reader)
+    assert await reading_jobs.run_once()
+    result = await client.get(path)
+    assert SECRET not in result.text
+    assert result.json()["events"][-1]["reason"] == "quota"

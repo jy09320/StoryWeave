@@ -48,6 +48,7 @@ async function test_continue_after_intervention(page, origin) {
     calls.push(method + ' ' + path)
     if (path === '/auth/me') return send({ id: owner, email: 'mock@example.test', is_active: true })
     if (path === '/projects/') return send([])
+    if (path === '/ai/runtime-settings') return send({ api_key_masked: '****' })
     if (path === '/projects/p') return owner === 'me' ? send(project) : send({}, 404)
     if (path === '/reading/capabilities') return send({ enabled })
     if (path === '/canon/libraries') return send(ambiguous ? ['小说', '动画'].map((name, i) =>
@@ -210,7 +211,116 @@ async function test_continue_after_intervention(page, origin) {
   assert.deepEqual(errors, [])
 }
 
-assert.equal(process.argv[2], 'reader-flow')
+async function test_byok(page, origin) {
+  const button = name => page.getByRole('button', { name, exact: true })
+  const label = name => page.getByLabel(name, { exact: true })
+  const starts = [], errors = []
+  let config, runs = 0, probes = 0, registered = false
+  page.setDefaultTimeout(10000)
+  page.setDefaultNavigationTimeout(60000)
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (!url.pathname.startsWith('/api/')) return url.origin === origin ? route.continue() : route.abort()
+    const path = url.pathname.slice(4), method = req.method()
+    const send = json => route.fulfill({ json })
+    if (path === '/auth/register') {
+      registered = true
+      return send({ access_token: 'byok-test' })
+    }
+    if (path === '/auth/me') return send({ id: 'reader', email: 'reader@example.test', is_active: true })
+    if (path === '/projects/') return send([])
+    if (path === '/projects/p') return send(project)
+    if (path === '/reading/capabilities') return send({ enabled: true })
+    if (path === '/ai/runtime-settings') return send(config ?? { source: 'unconfigured', provider: 'openai', model_id: 'gpt-4o' })
+    if (path === '/ai/runtime-settings/providers') return send({ providers: [] })
+    if (path === '/ai/runtime-settings/configs' && method === 'GET') return send({ configs: config ? [config] : [] })
+    if (path === '/ai/runtime-settings/configs' || path === '/ai/runtime-settings/configs/config1') {
+      const { api_key, ...fields } = req.postDataJSON()
+      if (api_key !== (config ? 'fixture-corrected' : 'fixture-rejected')) errors.push('wrong credential submitted')
+      config = { ...fields, id: 'config1', is_active: true, api_key_masked: '****', updated_at: new Date().toISOString() }
+      return send(config)
+    }
+    if (path === '/ai/runtime-settings/capabilities/check') {
+      if (url.searchParams.get('config_id') !== 'config1') errors.push('unbound probe')
+      probes++
+      const item = { status: 'available', summary: '可用' }
+      return send({ provider: config.provider, model_id: config.model_id, checked_at: new Date().toISOString(),
+        text_generation: probes === 1 ? { status: 'failed', summary: '失败', detail: 'API Key 无效或已过期，请重新填写。' } : item,
+        structured_output: item, tool_calling: item })
+    }
+    if (path === '/canon/libraries') return send(['小说', '动画'].map((name, i) =>
+      ({ library_id: 'lib' + i, title: '海灯纪', edition: name, revision_id: i ? 'b'.repeat(26) : edition, status: 'confirmed' })))
+    if (path === '/canon/stories') {
+      starts.push(req.postDataJSON())
+      return send({ project_id: 'p', chapter_id: 'c1', revision_id: edition, state_version: 0 })
+    }
+    if (path === '/reading/runs') { runs++; return send({ run_id: runs === 1 ? 'first' : 'retry' }) }
+    if (path.endsWith('/resume')) return send({ run_id: 'first', chapter_id: 'c1' })
+    if (path === '/reading/runs/first') return send({ run_id: 'first', project_id: 'p', chapter_id: 'c1', stamp,
+      status: 'blocked', last_seq: 1, events: [{ kind: 'blocked', reason: 'quota', seq: 1 }] })
+    if (path === '/reading/runs/retry') return send({ run_id: 'retry', project_id: 'p', chapter_id: 'c1', stamp,
+      status: 'done', last_seq: 2, events: [events[0], { kind: 'done', seq: 2 }] })
+    if (path.startsWith('/ai/continuation/')) errors.push('legacy generation')
+    return send({})
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(origin + '/register')
+  await page.locator('input[type=email]').fill('reader@example.test')
+  await page.locator('input[type=password]').fill('fixture-password')
+  await button('注册').click()
+  await page.waitForURL('**/workspace')
+  assert.ok(registered)
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await label('原作名称').fill('海灯纪')
+  await label('你的愿望').fill(project.premise)
+  await label('从第几节改写').fill('3')
+  await button('开始试读').click()
+  await label('原作版本').selectOption(edition)
+  await button('开始试读').click()
+  await page.getByRole('heading', { name: '请填入自己的 Key' }).waitFor()
+  await page.getByText(/明文保存在服务端数据库/).waitFor()
+  await page.screenshot({ path: dir + '/reader-setup.png' })
+  assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight <= innerHeight))
+  await page.locator('#config-base-url').fill('https://api.openai.com/v1')
+  await label('默认模型').fill('fixture-model')
+  await page.locator('#config-api-key').fill('fixture-rejected')
+  await button('创建配置').click()
+  await page.getByText(/提供商可能收费/).waitFor()
+  assert.equal(probes, 0)
+  await button('测试连接').click()
+  await page.getByRole('dialog').getByText('API Key 无效或已过期，请重新填写。', { exact: true }).waitFor()
+  await button('返回草稿').click()
+  assert.equal(await label('你的愿望').inputValue(), project.premise)
+  assert.equal(await label('从第几节改写').inputValue(), '3')
+  assert.equal(await label('原作版本').inputValue(), edition)
+  assert.equal(starts.length + runs, 0)
+  await button('配置模型').click()
+  await page.getByTitle('编辑', { exact: true }).click()
+  await page.locator('#config-api-key').fill('fixture-corrected')
+  await button('保存修改').click()
+  await button('测试连接').click()
+  await page.getByText('连接成功，可以返回草稿继续试读。').waitFor()
+  await button('返回草稿').click()
+  await button('开始试读').click()
+  await page.getByText(/余额或可用额度不足，请检查提供商账户/).waitFor()
+  assert.equal(runs, 1)
+  await button('重试').click()
+  await page.getByText(prose[0], { exact: true }).waitFor()
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].revision_id, edition)
+  assert.equal(starts[0].wish, project.premise)
+  assert.equal(starts[0].divergence_at, 3)
+  assert.equal(config.provider, 'openai_compatible')
+  assert.equal(config.model_id, 'fixture-model')
+  assert.equal(runs, 2)
+  assert.equal(probes, 2)
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /fixture-(corrected|rejected)/)
+  assert.deepEqual(errors, [])
+}
+
+const mode = process.argv[2]
+assert.ok(['reader-flow', 'byok'].includes(mode))
 await mkdir(dir, { recursive: true })
 process.env.VITE_API_BASE_URL = '/api'
 const server = await createServer({ root: resolve('frontend'), server: { host: '127.0.0.1', port: 0, open: false } })
@@ -219,8 +329,9 @@ try {
   await server.listen()
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
-  await test_continue_after_intervention(page, server.resolvedUrls.local[0].replace(/\/$/, ''))
-  console.log('reader-flow passed')
+  const scenario = mode === 'byok' ? test_byok : test_continue_after_intervention
+  await scenario(page, server.resolvedUrls.local[0].replace(/\/$/, ''))
+  console.log(mode + ' passed')
 } finally {
   await browser?.close()
   await server.close()

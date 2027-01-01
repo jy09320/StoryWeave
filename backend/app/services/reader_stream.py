@@ -15,6 +15,7 @@ from app.models import Project, ReadingJob, User
 from app.models.reading import ReaderDraft, ReaderReceipt, ReadingEvent, ReadingRun
 from app.schemas.reading import DraftView, ReaderEvent, ReadingContext, RunView, StartRun, StoryPoint
 from app.services import reading_jobs
+from app.services.llm_error_wrapper import failure_kind
 from app.services.ai_service import ai_service, writer_options
 from app.services.canon_ingest import _library
 from app.services.canon_refresh import _epoch
@@ -147,8 +148,12 @@ async def checked_segments(
             if event.kind == "blocked":
                 return
             unverified |= event.kind == "unverified"
-    except Exception:
-        yield _interrupted(seq + 1)
+    except Exception as exc:
+        reason = failure_kind(exc)
+        if reason in {"credentials", "quota", "model", "throttled", "connection"}:
+            yield ReaderEvent(seq=seq + 1, kind="blocked", review_status="blocked", reason=reason)
+        else:
+            yield _interrupted(seq + 1)
         return
     if seq == 1:
         yield _interrupted(seq + 1)

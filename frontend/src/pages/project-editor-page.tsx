@@ -37,6 +37,7 @@ import { EditorSidebar } from '@/components/editor/editor-sidebar'
 import { SidebarAIResult } from '@/components/editor/sidebar-ai-result'
 import { SidebarChapterMemory } from '@/components/editor/sidebar-chapter-memory'
 import { SidebarContinuityReport } from '@/components/editor/sidebar-continuity-report'
+import { ModelSetup } from '@/components/ai/model-setup'
 import { SidebarPipelineTrace } from '@/components/editor/sidebar-pipeline-trace'
 import { getAIRuntimeSettings, streamGenerate } from '@/services/ai'
 import { writeToolboxInputDraft } from '@/lib/ai-toolbox-context'
@@ -378,6 +379,7 @@ export function ProjectEditorPage() {
     enabled: Boolean(projectId),
   })
 
+  const [setup, setSetup] = useState(false)
   const runtimeSettingsQuery = useQuery({
     queryKey: ['ai-runtime-settings'],
     queryFn: getAIRuntimeSettings,
@@ -698,6 +700,7 @@ export function ProjectEditorPage() {
       return
     }
 
+    if (!runtimeSettingsQuery.data?.api_key_masked) return setSetup(true)
     const requestId = bubbleGen.requestId + 1
     setBubbleGen((prev) => ({ ...prev, result: '', isGenerating: true, requestId }))
 
@@ -1440,6 +1443,7 @@ ${nextText}` : nextText
           ) : null}
         </DialogContent>
       </Dialog>
+      <ModelSetup open={setup} close={() => setSetup(false)} />
     </div>
   )
 }

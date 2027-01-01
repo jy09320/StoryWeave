@@ -145,6 +145,39 @@ async def test_stream_and_frequency_limits_are_per_owner():
             pytest.fail("third request started")
 
 
+async def test_probe_and_model_list_distinguish_quota_from_throttling(client, monkeypatch):
+    import httpx
+
+    await create(client)
+
+    async def failed(self, request):
+        return httpx.Response(429, json={"error": {"code": code, "message": KEY}}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", failed)
+    for code, hint in [("insufficient_quota", "检查提供商账户"), ("rate_limit_exceeded", "稍后重试")]:
+        listing = await client.get(ROOT + "/models")
+        probe = await client.post(ROOT + "/capabilities/check", json={})
+        assert listing.status_code == 502 and hint in listing.text
+        assert probe.status_code == 200 and hint in probe.json()["text_generation"]["detail"]
+        assert KEY not in listing.text + probe.text
+
+
+async def test_sdk_quota_survives_wrapping_without_retry():
+    import httpx
+    from openai import RateLimitError
+    from app.services import byok
+    from app.services.llm_error_wrapper import failure_kind
+    from app.services.llm_resilience import is_transient_error
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid"))
+    with pytest.raises(HTTPException) as raised:
+        async with byok.provider_session(AsyncMock()):
+            raise RateLimitError(KEY, response=response, body={"code": "insufficient_quota"})
+    assert KEY not in str(raised.value)
+    assert failure_kind(raised.value) == "quota"
+    assert not is_transient_error(raised.value)
+
+
 async def test_sdk_defaults_and_upstream_failure_do_not_expose_key(client, monkeypatch, caplog):
     import httpx
     from app.services.llm_providers.openai_provider import OpenAIProvider

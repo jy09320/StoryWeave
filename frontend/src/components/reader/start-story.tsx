@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, BookOpenText } from '@phosphor-icons/react'
 
+import { ModelSetup } from '@/components/ai/model-setup'
+import { getAIRuntimeSettings } from '@/services/ai'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -20,6 +22,7 @@ export function StoryEntry() {
 
 function StartStoryForm() {
   const navigate = useNavigate()
+  const [setup, setSetup] = useState(false)
   const [choices, setChoices] = useState<LibraryChoice[]>([])
   const [revision, setRevision] = useState('')
   const [busy, setBusy] = useState(false)
@@ -49,6 +52,10 @@ function StartStoryForm() {
           revision_id: choice?.revision_id, request_id: crypto.randomUUID(),
         }
       }
+      if (!(await getAIRuntimeSettings()).api_key_masked) {
+        setSetup(true)
+        return
+      }
       const { project_id, chapter_id } = await startStory(request.current)
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
       await startRun(project_id, chapter_id, request.current.request_id)
@@ -67,6 +74,7 @@ function StartStoryForm() {
   }
 
   return (
+    <>
     <form onSubmit={start} onChange={() => { request.current = null }} className="border-y border-primary/20 bg-surface-accent/60 px-5 py-6 sm:px-7">
       <h2 className="flex items-center gap-2 font-serif text-xl font-semibold text-primary"><BookOpenText />从这里改写命运</h2>
       <p className="my-3 text-sm leading-6 text-muted-foreground">比如，想看《海灯纪》的守塔人在第 3 节幸存，妹妹先查清谁熄了灯，两人再重逢。</p>
@@ -90,9 +98,12 @@ function StartStoryForm() {
         <label className="grid min-w-48 flex-[3] gap-2">你的愿望
           <Textarea name="wish" rows={1} required maxLength={4000} className="min-h-11 bg-background py-3" />
         </label>
+        <Button type="button" variant="outline" className="h-11" onClick={() => setSetup(true)}>配置模型</Button>
         <Button type="submit" className="h-11">{busy ? '正在开读…' : '开始试读'}<ArrowRight /></Button>
       </fieldset>
       {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
     </form>
+    <ModelSetup open={setup} close={() => setSetup(false)} />
+    </>
   )
 }

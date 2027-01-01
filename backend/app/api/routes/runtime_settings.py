@@ -23,7 +23,7 @@ from app.schemas.project import (
 )
 from app.services.ai_service import ai_service
 from app.services.byok import model_http
-from app.services.llm_error_wrapper import wrap_llm_error
+from app.services.llm_error_wrapper import ProviderFailure, wrap_llm_error
 from app.services.doctor_service import run_doctor
 from app.services.model_cards import (
     get_provider_preset,
@@ -347,9 +347,9 @@ async def check_ai_runtime_capabilities(
             max_tokens=32,
         )
         text_generation = _capability_available("可用", "基础文本生成请求已成功返回。")
-    except HTTPException:
-        raise
     except Exception as exc:
+        if isinstance(exc, HTTPException) and not isinstance(exc, ProviderFailure):
+            raise
         detail = wrap_llm_error(exc)
         fallback_provider = payload.provider or "openai"
         fallback_model_id = payload.model_id or "gpt-4o"
@@ -384,9 +384,9 @@ async def check_ai_runtime_capabilities(
         if not isinstance(parsed, dict) or "ok" not in parsed:
             raise ValueError("结构化探测返回了非预期 JSON 结构")
         structured_output = _capability_available("可用", "模型可以稳定返回可解析 JSON，适合当前结构化助手链路。")
-    except HTTPException:
-        raise
     except Exception as exc:
+        if isinstance(exc, HTTPException) and not isinstance(exc, ProviderFailure):
+            raise
         structured_output = _capability_failed("不稳定", wrap_llm_error(exc))
 
     return AIRuntimeCapabilityCheckResponse(

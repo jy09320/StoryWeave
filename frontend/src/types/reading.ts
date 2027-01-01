@@ -37,7 +37,7 @@ export interface ReaderEvent {
   kind: 'progress' | 'segment' | 'unverified' | 'blocked' | 'cancelled' | 'done'
   text?: string | null
   evidence_ids: string[]
-  reason?: 'conflict' | 'interrupted' | 'configuration' | null
+  reason?: 'conflict' | 'interrupted' | 'configuration' | 'credentials' | 'quota' | 'model' | 'throttled' | 'connection' | null
 }
 
 export interface Position {

@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { queryClient } from '@/lib/query-client'
+import { clearAIRuntimeCapabilitySnapshot } from '@/lib/ai-runtime-capabilities'
 import { getMeApi } from '@/services/auth'
 
 export interface AuthUser {
@@ -25,17 +27,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true)
 
   const logout = useCallback(() => {
+    queryClient.clear()
+    clearAIRuntimeCapabilitySnapshot()
     localStorage.removeItem(TOKEN_KEY)
     setToken(null)
     setUser(null)
   }, [])
 
   const login = useCallback(async (newToken: string) => {
+    queryClient.clear()
+    clearAIRuntimeCapabilitySnapshot()
     localStorage.setItem(TOKEN_KEY, newToken)
     setToken(newToken)
     const me = await getMeApi()
     setUser(me)
   }, [])
+
+  useEffect(() => {
+    function onAccountChange(event: StorageEvent) {
+      if ((event.key === TOKEN_KEY || event.key === null) && localStorage.getItem(TOKEN_KEY) !== token) {
+        queryClient.clear()
+        window.location.reload()
+      }
+    }
+    window.addEventListener('storage', onAccountChange)
+    return () => window.removeEventListener('storage', onAccountChange)
+  }, [token])
 
   useEffect(() => {
     if (!token) {

@@ -39,7 +39,7 @@ export function RegisterPage() {
       <div className="w-full max-w-sm space-y-6">
         <div className="space-y-1 text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">创建账号</h1>
-          <p className="text-sm text-muted-foreground">开始你的故事创作之旅</p>
+          <p className="text-sm text-muted-foreground">注册后即可编辑，使用 AI 生成时再填写自己的 Key。</p>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">

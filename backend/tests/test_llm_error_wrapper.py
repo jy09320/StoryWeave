@@ -64,6 +64,33 @@ class TestWrapLLMError:
         assert "deepseek-r1" in msg
 
 
+@pytest.mark.parametrize(("status", "code", "expected"), [
+    (429, "insufficient_quota", "检查提供商账户"),
+    (429, "rate_limit_exceeded", "稍后重试"),
+    (403, "invalid_api_key", "重新填写"),
+    (400, "model_not_found", "更换模型"),
+    (404, "unsupported_model", "更换模型"),
+    (402, None, "检查提供商账户"),
+    (408, None, "检查连接"),
+    (504, None, "检查连接"),
+])
+def test_code_precedes_status_and_untrusted_message(status, code, expected):
+    error = RuntimeError("401 429 should-not-appear")
+    error.status_code = status
+    error.body = {"error": {"code": code}}
+    message = wrap_llm_error(error, base_url="https://private.invalid")
+    assert expected in message and "should-not-appear" not in message and "private.invalid" not in message
+    if code == "rate_limit_exceeded":
+        assert "余额" not in message
+
+
+def test_timeout_and_sdk_type_are_safe():
+    assert "检查连接" in wrap_llm_error(TimeoutError("do-not-echo"))
+    error = RuntimeError("not-for-output")
+    error.body = {"type": "authentication_error"}
+    assert "重新填写" in wrap_llm_error(error)
+
+
 class TestIsRetryableError:
     """Test retryable error detection."""
 

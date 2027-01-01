@@ -42,6 +42,7 @@ import { formatDate } from '@/lib/format'
 import { debugContinuationPipeline, getAIContextPreview, getAIRetrievalPreview, getAIRuntimeSettings, getReadableAIErrorMessage, isAbortError, listAIRuntimeModels, listModelCards, normalizeAIError, streamContinuationPipeline, streamGenerate, type AIModelOption } from '@/services/ai'
 import { getProject } from '@/services/projects'
 import type { AIGeneratePayload, AIContextPreviewResponse, AIContinuationDebugResponse, AIContinuationGenerateResponse, AIContinuationTraceStep, AIRetrievalPreviewResponse, ProjectDetail } from '@/types/api'
+import { ModelSetup } from '@/components/ai/model-setup'
 import { useAuth } from '@/contexts/auth-context'
 
 const primaryNavItems = [
@@ -955,6 +956,7 @@ export function AppShell() {
       : null
   const currentAIScopeKey = projectId && chapterId ? `${projectId}:${chapterId}` : null
   const selectedModelId = aiState.modelId.trim() || runtimeSettingsQuery.data?.model_id || ''
+  const [setup, setSetup] = useState(false)
   const hasSavedRuntimeKey = Boolean(runtimeSettingsQuery.data?.api_key_masked)
   const hasAIPanelHistory =
     aiMessages.length > 0 ||
@@ -1203,6 +1205,10 @@ export function AppShell() {
 
   async function handleGenerate() {
     if (!projectId || !chapterId) {
+      return
+    }
+    if (!hasSavedRuntimeKey) {
+      setSetup(true)
       return
     }
 
@@ -1565,7 +1571,7 @@ export function AppShell() {
                 <div className="text-sm font-semibold text-foreground">{primaryLabel}</div>
                 <div className="mt-1 text-xs leading-5 text-muted-foreground">
                   {!hasSavedRuntimeKey
-                    ? '请先在设置中心保存 API Key 后再开始生成。'
+                    ? <button type="button" className="text-primary underline" onClick={() => setSetup(true)}>请填入自己的 Key</button>
                     : '补充续写目标、情绪和限制条件后即可开始生成。'}
                 </div>
               </div>
@@ -2615,6 +2621,7 @@ export function AppShell() {
             )}
           >
             <Outlet context={{ isAIPanelOpen }} />
+            <ModelSetup open={setup} close={() => setSetup(false)} />
           </main>
         </div>
 

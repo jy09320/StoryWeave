@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BookOpenText } from '@phosphor-icons/react'
 
+import { ModelSetup } from '@/components/ai/model-setup'
+import { getAIRuntimeSettings } from '@/services/ai'
 import { ReaderControls } from '@/components/reader/reader-controls'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/contexts/auth-context'
@@ -69,15 +71,22 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
 }
 
 function Begin({ project, chapter, open }: { project: string; chapter: string; open: (id: string) => void }) {
+  const [setup, setSetup] = useState(false)
   const [key] = useState(() => crypto.randomUUID())
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  return <Button disabled={busy} onClick={async () => {
+  return <>
+    <ModelSetup open={setup} close={() => setSetup(false)} />
+    <Button disabled={busy} onClick={async () => {
     setBusy(true)
-    try { open(await startRun(project, chapter, key)) }
+    try {
+      if (!(await getAIRuntimeSettings()).api_key_masked) return setSetup(true)
+      open(await startRun(project, chapter, key))
+    }
     catch { setFailed(true) }
     finally { setBusy(false) }
   }}>{failed ? '重试' : '开始试读'}</Button>
+  </>
 }
 
 interface PageProps {

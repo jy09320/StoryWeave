@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
+import { ModelSetup } from '@/components/ai/model-setup'
+import { getAIRuntimeSettings } from '@/services/ai'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
@@ -8,6 +10,17 @@ import { ReaderConflict } from '@/lib/api-client'
 import { queryClient } from '@/lib/query-client'
 import { applyAction, cancelRun, evidence, nextInstruction, saveDraft, startRun } from '@/services/reading'
 import type { Draft, Evidence, ReaderAction, Run } from '@/types/reading'
+
+const blockedHints = {
+  configuration: '模型配置已失效，请确认个人 Key 和服务地址。',
+  credentials: 'API Key 无效或已过期，请重新填写。',
+  quota: '余额或可用额度不足，请检查提供商账户。',
+  model: '模型不可用，请检查模型 ID 或更换模型。',
+  throttled: '请求过多，请稍后重试。',
+  connection: '连接失败或超时，请检查连接和 Base URL。',
+  conflict: '后续内容与资料冲突，已暂停。',
+  interrupted: '续写中断，已显示的段落仍保留。',
+}
 
 interface Props {
   run: Run
@@ -17,6 +30,7 @@ interface Props {
 }
 
 export function ReaderControls({ run, previous, open, onCancel }: Props) {
+  const [setup, setSetup] = useState(false)
   const article = useRef<HTMLElement>(null)
   const parts = run.events.filter(e => e.kind === 'segment' || e.kind === 'unverified')
   const generated = parts.map(e => e.text).join('\n')
@@ -129,6 +143,10 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
     if (retryKey.current?.payload !== payload) retryKey.current = { payload, key: crypto.randomUUID() }
     action.request_id = retryKey.current.key
     void perform(async () => {
+      if ((kind === 'continue' || kind === 'redirect') && !(await getAIRuntimeSettings()).api_key_masked) {
+        setSetup(true)
+        return
+      }
       const result = await applyAction(target.run_id, action)
       void queryClient.invalidateQueries({ queryKey: ['project', run.project_id] })
       if (result.next_run_id) open(result.next_run_id, { ...run, draft: saved, action: result })
@@ -175,8 +193,7 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
       <div role="status" className="space-y-2 leading-6 text-muted-foreground">
         {historical && <p>已被替代，仅供对照。可复制保留私人草稿。</p>}
         {run.status === 'cancelled' && <p>已取消生成，已显示的段落仍保留。</p>}
-        {run.status === 'blocked' && <p>{reason === 'configuration' ? '请检查个人模型配置。' :
-          reason === 'conflict' ? '后续内容与资料冲突，已暂停。' : '续写中断，已显示的段落仍保留。'}</p>}
+        {run.status === 'blocked' && <p>{blockedHints[reason ?? 'interrupted']}</p>}
         {active && <p>正在续写…</p>}
         {draft && editable && <p>{unsaved || saving ? '手改尚未保存' : '私人草稿已保存'}</p>}
         {uncertain && <p>本段含未核实内容，请核对后再采纳。</p>}
@@ -203,8 +220,10 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
         {!historical && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
         {!historical && !active && (run.status !== 'done' || run.action) &&
           <Button variant="outline" disabled={locked} onClick={() => perform(async () => {
+            if (!(await getAIRuntimeSettings()).api_key_masked) return setSetup(true)
             open(await startRun(run.project_id, run.chapter_id, crypto.randomUUID()))
           })}>重试</Button>}
+        {!historical && <Button variant="link" onClick={() => setSetup(true)}>配置模型</Button>}
         {evidenceIds.map((id, i) => <Button key={id} variant="link" onClick={() => perform(async () =>
           setSource(await evidence(id, run.project_id)))}>{evidenceIds.length === 1 ? '查看依据' : '查看依据 ' + (i + 1)}</Button>)}
       </div>
@@ -227,6 +246,7 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
       {warning && <p role="alert">{warning}</p>}
       {warning && unsaved && draft && <Button disabled={saving} onClick={() => { setWarning(''); void persist(draft) }}>重试保存</Button>}
     </section>
+    <ModelSetup open={setup} close={() => setSetup(false)} />
     <Dialog open={!!source} onOpenChange={v => { if (!v) setSource(undefined) }}>
       <DialogContent aria-describedby={undefined}>
         <DialogTitle>{source?.title} · {source?.edition}</DialogTitle>
