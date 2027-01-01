@@ -300,6 +300,9 @@ async def generate_run(db: AsyncSession, job: ReadingJob) -> dict:
     try:
         async with async_session() as read:
             config = await ai_service.resolve_runtime_config(read, None, None, job.owner_id)
+    except HTTPException:
+        await _publish(job, ReaderEvent(seq=1, kind="blocked", review_status="blocked", reason="configuration"))
+        return {}
     except Exception:
         await _publish(job, _interrupted(1))
         return {}

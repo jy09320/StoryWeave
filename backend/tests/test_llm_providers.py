@@ -108,54 +108,26 @@ class TestRegistry:
 
 
 # ---------------------------------------------------------------------------
-# OpenAIProvider -- client cache tests
+# Each request owns its own client, including repeated calls by the same user.
 # ---------------------------------------------------------------------------
 
 
-class TestOpenAIProviderClientCache:
-    """Test that the OpenAI provider caches clients by hash."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls,url", [
+    (OpenAIProvider, "https://api.openai.com/v1"),
+    (AnthropicProvider, "https://api.anthropic.com"),
+])
+async def test_client_lifetime(cls, url):
+    from app.services.byok import provider_session
 
-    def test_same_key_returns_same_client(self):
-        p = OpenAIProvider()
-        c1 = p._get_client("sk-abc", "https://api.openai.com/v1")
-        c2 = p._get_client("sk-abc", "https://api.openai.com/v1")
-        assert c1 is c2
-
-    def test_different_key_returns_different_client(self):
-        p = OpenAIProvider()
-        c1 = p._get_client("sk-abc", "https://api.openai.com/v1")
-        c2 = p._get_client("sk-def", "https://api.openai.com/v1")
-        assert c1 is not c2
-
-    def test_cache_key_deterministic(self):
-        k1 = OpenAIProvider._cache_key("sk-abc", "https://api.openai.com/v1")
-        k2 = OpenAIProvider._cache_key("sk-abc", "https://api.openai.com/v1")
-        assert k1 == k2
-
-    def test_cache_key_16_chars(self):
-        k = OpenAIProvider._cache_key("sk-abc", "https://api.openai.com/v1")
-        assert len(k) == 16
-
-
-# ---------------------------------------------------------------------------
-# AnthropicProvider -- client cache tests
-# ---------------------------------------------------------------------------
-
-
-class TestAnthropicProviderClientCache:
-    """Test that the Anthropic provider caches clients by hash."""
-
-    def test_same_key_returns_same_client(self):
-        p = AnthropicProvider()
-        c1 = p._get_client("sk-ant-abc", "https://api.anthropic.com")
-        c2 = p._get_client("sk-ant-abc", "https://api.anthropic.com")
-        assert c1 is c2
-
-    def test_different_key_returns_different_client(self):
-        p = AnthropicProvider()
-        c1 = p._get_client("sk-ant-abc", "https://api.anthropic.com")
-        c2 = p._get_client("sk-ant-def", "https://api.anthropic.com")
-        assert c1 is not c2
+    provider = cls()
+    async with provider_session(provider._get_client("first", url)) as first:
+        async with provider_session(provider._get_client("first", url)) as other:
+            assert first is not other
+        assert other.is_closed() and not first.is_closed()
+    assert first.is_closed()
+    async with provider_session(provider._get_client("replacement", url)) as replacement:
+        assert replacement.api_key == "replacement"
 
 
 # ---------------------------------------------------------------------------

@@ -7,12 +7,13 @@ import logging
 import re
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.config import settings
 from app.models.project import Chapter, ChapterMemory, Project, ProjectCharacter, ProjectStoryMemory
+from app.services.byok import MISSING_KEY, caller, endpoint
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.llm_resilience import (
     PartialResponseError,
@@ -565,34 +566,24 @@ class AIService:
         requested_provider: str | None,
         requested_model_id: str | None,
         owner_id: str | None = None,
+        config_id: str | None = None,
     ) -> dict[str, str | None]:
-        config = await runtime_ai_config_service.get_effective_config(db, owner_id or "")
-        provider = requested_provider or str(config["provider"] or "openai")
-        model_id = requested_model_id or str(config["model_id"] or "gpt-4o")
-
-        # Guess service from base_url if provider is generic
-        base_url = config.get("base_url") or (settings.ANTHROPIC_BASE_URL if provider == "anthropic" else settings.OPENAI_BASE_URL)
+        if not owner_id:
+            raise HTTPException(400, MISSING_KEY)
+        config = await runtime_ai_config_service.get_effective_config(db, owner_id, config_id)
+        if not config["api_key"]:
+            raise HTTPException(400, MISSING_KEY)
+        provider = config["provider"]
+        if requested_provider and requested_provider != provider:
+            raise HTTPException(400, "请先激活对应服务商的个人配置。")
+        base_url = endpoint(provider, config["base_url"])
         service = provider
         if provider in ("openai", "openai_compatible", "custom"):
-            guessed = guess_service_from_base_url(str(base_url) if base_url else None)
-            if guessed:
-                service = guessed
-
-        if provider == "anthropic":
-            return {
-                "provider": provider,
-                "model_id": model_id,
-                "api_key": str(config["api_key"] or settings.ANTHROPIC_API_KEY),
-                "base_url": str(base_url) if base_url else settings.ANTHROPIC_BASE_URL,
-                "service": "anthropic",
-            }
-
+            service = guess_service_from_base_url(base_url) or provider
+        caller.set(owner_id)
         return {
-            "provider": provider,
-            "model_id": model_id,
-            "api_key": str(config["api_key"] or settings.OPENAI_API_KEY),
-            "base_url": str(base_url) if base_url else None,
-            "service": service,
+            "provider": provider, "model_id": requested_model_id or config["model_id"],
+            "api_key": config["api_key"], "base_url": base_url, "service": service,
         }
 
     def _apply_model_card_constraints(
@@ -661,12 +652,12 @@ class AIService:
             ):
                 streamed_any = True
                 yield chunk
-        except PartialResponseError:
+        except (PartialResponseError, HTTPException):
             raise
         except Exception as exc:
             logger.warning(
                 "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
-                provider_id, model, exc,
+                provider_id, model, type(exc).__name__,
             )
             fallback_text = await with_transient_retry(
                 lambda: p.generate_text(
@@ -889,6 +880,8 @@ class AIService:
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
+            except HTTPException:
+                raise
             except Exception as exc:
                 raise RuntimeError(wrap_llm_error(
                     exc, provider=service, model=resolved_model_id, base_url=str(base_url),
@@ -901,6 +894,7 @@ class AIService:
         db: AsyncSession,
         *,
         owner_id: str,
+        config_id: str | None = None,
         requested_provider: str | None = None,
         requested_model_id: str | None = None,
         instruction: str,
@@ -908,7 +902,7 @@ class AIService:
         temperature: float = 0,
         max_tokens: int = 300,
     ) -> dict[str, Any]:
-        runtime_config = await self.resolve_runtime_config(db, requested_provider, requested_model_id, owner_id)
+        runtime_config = await self.resolve_runtime_config(db, requested_provider, requested_model_id, owner_id, config_id)
         provider = str(runtime_config["provider"])
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]

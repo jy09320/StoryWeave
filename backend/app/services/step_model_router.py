@@ -99,6 +99,10 @@ class StepModelRouter:
             resolved_overrides = dict(ROUTING_PROFILES[profile]["steps"])
         if step_overrides:
             for step, config in step_overrides.items():
+                if step not in PIPELINE_STEPS:
+                    continue
+                config = {k: v for k, v in config.items()
+                          if k in StepModelConfig.__dataclass_fields__ and isinstance(v, (str, int, float))}
                 if step in resolved_overrides:
                     resolved_overrides[step] = {**resolved_overrides[step], **config}
                 else:

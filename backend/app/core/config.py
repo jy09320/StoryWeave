@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    OUKI_TRUSTED_MODEL_URLS: str = ""
     OUKI_READER_ENABLED: bool = False
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/mydaodun"
     OPENAI_API_KEY: str = ""

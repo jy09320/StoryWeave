@@ -460,7 +460,7 @@ class ContinuationPipelineService:
                 "debug": debug,
                 "trace_available": True,
                 "routing_profile": routing_profile,
-                "step_overrides": step_overrides or {},
+                "step_overrides": router.to_dict()["step_overrides"],
             },
         }
 

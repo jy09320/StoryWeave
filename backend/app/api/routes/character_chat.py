@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.services.llm_error_wrapper import public_error
 from app.models.project import Character, CharacterChatSession, Chapter, ChapterMemory, Project, ProjectStoryMemory, StoryRelation
 from app.models.user import User
 from app.schemas.project import (
@@ -194,7 +195,7 @@ async def send_character_chat_message(
         try:
             runtime = await ai_service.resolve_runtime_config(db, None, data.model_id, current_user.id)
         except Exception as exc:
-            yield _sse("error", {"error": f"AI 配置加载失败：{exc}"})
+            yield _sse("error", {"error": public_error(exc)})
             return
 
         provider = str(runtime["provider"])
@@ -229,7 +230,7 @@ async def send_character_chat_message(
                     yield _sse("text", {"content": text_chunk})
 
         except Exception as exc:
-            yield _sse("error", {"error": str(exc)})
+            yield _sse("error", {"error": public_error(exc)})
             return
 
         # Persist messages to DB

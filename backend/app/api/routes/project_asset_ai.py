@@ -11,6 +11,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.services.byok import model_http
+from app.services.llm_error_wrapper import public_error
 from app.models.project import Character, Project, ProjectCharacter, WorldSetting
 from app.models.user import User
 from app.schemas.canon import ImportPreview, ImportRequest
@@ -35,6 +37,25 @@ from app.services.canon_ingest import ingest, ingest_upload
 from app.services.canon_sources import decode_upload
 from app.services.story_revisions import lock_story, register_empty_chapters
 from app.services.langchain_agent.orchestrator import agent_orchestrator
+
+def _asset_model(runtime, http):
+    """Keep the legacy agent on the same explicit destination and guarded async transport."""
+    params = dict(model=runtime["model_id"], api_key=runtime["api_key"],
+                  base_url=runtime["base_url"], temperature=0.6, max_tokens=4096, max_retries=0)
+    if runtime["provider"] == "anthropic":
+        from anthropic import AsyncAnthropic
+        from langchain_anthropic import ChatAnthropic
+
+        class PersonalAnthropic(ChatAnthropic):
+            @property
+            def _async_client(self):
+                return AsyncAnthropic(**self._client_params, http_client=http)
+
+        return PersonalAnthropic(**params)
+
+    from langchain_openai import ChatOpenAI
+    return ChatOpenAI(**params, http_async_client=http)
+
 
 router = APIRouter()
 
@@ -364,8 +385,6 @@ async def asset_chat(
 
     async def event_generator():
         from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
-        from langchain_openai import ChatOpenAI
-        from langchain_anthropic import ChatAnthropic
 
         from app.services.ai_service import ai_service
         from app.services.langchain_agent.graph import build_graph
@@ -382,39 +401,17 @@ async def asset_chat(
         try:
             runtime = await ai_service.resolve_runtime_config(db, None, None, current_user.id)
         except Exception as exc:
-            yield _sse("error", {"error": f"AI 配置加载失败：{exc}"})
+            yield _sse("error", {"error": public_error(exc)})
             return
 
-        provider = str(runtime["provider"])
-        model_id = str(runtime["model_id"])
-        api_key = runtime.get("api_key")
-        base_url = runtime.get("base_url")
-
-        if provider == "anthropic":
-            llm = ChatAnthropic(
-                model=model_id,
-                api_key=api_key,
-                base_url=base_url,
-                temperature=0.6,
-                max_tokens=4096,
-            )
-        else:
-            llm = ChatOpenAI(
-                model=model_id,
-                api_key=api_key,
-                base_url=base_url,
-                temperature=0.6,
-                max_tokens=4096,
-            )
-
-        graph = build_graph(data.asset_type, tools, llm)
-
+        http = model_http()
         new_messages = list(history) + [HumanMessage(content=user_message)]
         current_ai_text = ""
         tool_call_count = 0
         max_tool_calls = 4
 
         try:
+            graph = build_graph(data.asset_type, tools, _asset_model(runtime, http))
             async for event in graph.astream_events(
                 {"messages": new_messages},
                 version="v2",
@@ -486,8 +483,10 @@ async def asset_chat(
                             yield _sse("error", {"error": f"AI 生成建议时出现问题，请重试（{draft_exc}）"})
 
         except Exception as exc:
-            yield _sse("error", {"error": str(exc)})
+            yield _sse("error", {"error": public_error(exc)})
             return
+        finally:
+            await http.aclose()
 
         # Save updated history: append new human + final AI message
         final_messages = new_messages + [AIMessage(content=current_ai_text or "")]
@@ -546,28 +545,15 @@ async def unified_assistant_chat(
     from app.services.langchain_agent.graph import build_unified_graph
     from langchain_core.messages import HumanMessage
 
-    try:
-        runtime = await ai_service.resolve_runtime_config(db, req.model_provider, req.model_id, current_user.id)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI 配置加载失败：{exc}")
-
-    provider = str(runtime["provider"])
-    model_id = str(runtime["model_id"])
-    api_key = runtime.get("api_key")
-    base_url = runtime.get("base_url")
-
-    if provider == "anthropic":
-        from langchain_anthropic import ChatAnthropic
-        llm = ChatAnthropic(model=model_id, api_key=api_key, base_url=base_url, temperature=0.6, max_tokens=4096)
-    else:
-        from langchain_openai import ChatOpenAI
-        llm = ChatOpenAI(model=model_id, api_key=api_key, base_url=base_url, temperature=0.6, max_tokens=4096)
-
-    graph = build_unified_graph(tools, llm)
-
-    # Execute agent
-    messages = [HumanMessage(content=user_message)]
-    result = await graph.ainvoke({"messages": messages})
+    runtime = await ai_service.resolve_runtime_config(db, req.model_provider, req.model_id, current_user.id)
+    async with model_http() as http:
+        try:
+            graph = build_unified_graph(tools, _asset_model(runtime, http))
+            result = await graph.ainvoke({"messages": [HumanMessage(content=user_message)]})
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(502, public_error(exc)) from None
 
     # Extract results
     reply = ""

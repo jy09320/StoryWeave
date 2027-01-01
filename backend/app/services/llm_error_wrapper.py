@@ -13,10 +13,13 @@ Converts raw API errors into actionable Chinese diagnostics:
 
 from __future__ import annotations
 
-import logging
-from typing import Any
+from fastapi import HTTPException
 
-logger = logging.getLogger(__name__)
+
+def public_error(error: Exception) -> str:
+    if isinstance(error, HTTPException) and isinstance(error.detail, str):
+        return error.detail
+    return wrap_llm_error(error)
 
 
 def wrap_llm_error(
@@ -30,15 +33,13 @@ def wrap_llm_error(
 
     Returns a user-friendly Chinese error message with actionable suggestions.
     """
+    # SDK exception bodies can echo credentials, base URLs or prompt fragments.
     text = str(error).lower()
-    ctx = f"（provider={provider or '未知'}, model={model or '未知'}, url={base_url or '未知'}）"
+    ctx = f"（provider={provider or '未知'}, model={model or '未知'}）"
 
     # 400 - Bad Request
     if "400" in text or "bad request" in text:
-        detail = _extract_error_detail(error)
         msg = f"API 返回 400（请求参数错误）{ctx}"
-        if detail:
-            msg += f"\n上游详情：{detail}"
         msg += (
             "\n常见原因："
             "\n  1. temperature 超出模型允许范围（如 Moonshot kimi-k2.X 强制 temperature=1）"
@@ -81,10 +82,7 @@ def wrap_llm_error(
 
     # 5xx - Server Error
     if any(phrase in text for phrase in ("500", "502", "503", "504", "server error", "internal error")):
-        detail = _extract_error_detail(error)
         msg = f"API 返回 5xx（上游服务异常）{ctx}"
-        if detail:
-            msg += f"\n上游详情：{detail}"
         msg += (
             "\n可能原因：\n"
             "  1. 模型在列表中但推理服务未上架\n"
@@ -98,41 +96,7 @@ def wrap_llm_error(
         return f"模型不可用{ctx}\n该模型可能已下线或当前 API Key 无权限访问。"
 
     # Generic fallback
-    return f"AI 调用失败{ctx}\n{str(error)[:200]}"
-
-
-def _extract_error_detail(error: Exception) -> str | None:
-    """Try to extract a meaningful detail from the error object."""
-    # Try common error body patterns
-    for attr in ("response", "body", "error"):
-        obj = getattr(error, attr, None)
-        if obj and isinstance(obj, dict):
-            for key in ("message", "detail", "reason"):
-                if key in obj and isinstance(obj[key], str):
-                    return obj[key][:200]
-        if obj and isinstance(obj, str):
-            return obj[:200]
-
-    # Try JSON in the error message
-    msg = str(error)
-    try:
-        import json
-        # Find JSON in the message
-        start = msg.find("{")
-        if start >= 0:
-            end = msg.rfind("}") + 1
-            if end > start:
-                parsed = json.loads(msg[start:end])
-                if isinstance(parsed, dict):
-                    err = parsed.get("error", {})
-                    if isinstance(err, dict):
-                        return err.get("message", "")[:200]
-                    if isinstance(err, str):
-                        return err[:200]
-    except (json.JSONDecodeError, ValueError):
-        pass
-
-    return None
+    return f"AI 调用失败{ctx}，请检查模型配置后重试。"
 
 
 def is_retryable_error(error: Exception) -> bool:

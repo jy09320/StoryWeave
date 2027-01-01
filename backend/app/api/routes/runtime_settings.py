@@ -22,6 +22,8 @@ from app.schemas.project import (
     AIModelOptionResponse,
 )
 from app.services.ai_service import ai_service
+from app.services.byok import model_http
+from app.services.llm_error_wrapper import wrap_llm_error
 from app.services.doctor_service import run_doctor
 from app.services.model_cards import (
     get_provider_preset,
@@ -100,6 +102,8 @@ async def update_ai_runtime_settings(
         model_id=data.model_id,
         base_url=data.base_url,
         api_key=data.api_key,
+        clear_api_key=data.clear_api_key,
+        address_supplied="base_url" in data.model_fields_set,
     )
     warnings = _model_provider_warning(data.model_id, data.provider)
     return AIRuntimeSettingResponse(
@@ -159,6 +163,8 @@ async def update_ai_runtime_config(
         model_id=data.model_id,
         base_url=data.base_url,
         api_key=data.api_key,
+        clear_api_key=data.clear_api_key,
+        address_supplied="base_url" in data.model_fields_set,
     )
     if not config:
         raise HTTPException(status_code=404, detail="Config not found")
@@ -179,7 +185,7 @@ async def delete_ai_runtime_config(
         db, config_id=config_id, owner_id=current_user.id,
     )
     if not deleted:
-        raise HTTPException(status_code=400, detail="Cannot delete config (not found or is active)")
+        raise HTTPException(status_code=404, detail="Config not found")
     return {"ok": True}
 
 
@@ -203,30 +209,18 @@ async def list_ai_runtime_models(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if config_id:
-        config_obj = await runtime_ai_config_service.get_config_by_id(db, config_id, current_user.id)
-        if not config_obj:
-            raise HTTPException(status_code=404, detail="Config not found")
-        provider = config_obj.provider
-        base_url = config_obj.base_url
-        api_key = config_obj.api_key
-    else:
-        config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
-        provider = str(config["provider"] or "openai")
-        base_url = config["base_url"]
-        api_key = config["api_key"]
-
-    if provider not in ("openai", "openai_compatible"):
-        raise HTTPException(status_code=400, detail="Only OpenAI-compatible provider supports automatic model discovery")
-
-    if not api_key:
-        raise HTTPException(status_code=400, detail="API key is required to load models")
-
+    config = await ai_service.resolve_runtime_config(db, None, None, current_user.id, config_id)
+    provider = config["provider"]
+    if provider == "anthropic":
+        raise HTTPException(status_code=400, detail="请手动填写 Anthropic 模型名称。")
     try:
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-        response = await client.models.list()
+        async with AsyncOpenAI(api_key=config["api_key"], base_url=config["base_url"],
+                               http_client=model_http(15), max_retries=0) as client:
+            response = await client.models.list()
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Load remote models failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=wrap_llm_error(exc)) from None
 
     items = sorted(
         [AIModelOptionResponse(id=model.id, owned_by=getattr(model, "owned_by", None)) for model in response.data],
@@ -319,28 +313,11 @@ async def run_doctor_diagnostics(
     current_user: User = Depends(get_current_user),
 ):
     """Run comprehensive API diagnostics."""
-    if config_id:
-        config_obj = await runtime_ai_config_service.get_config_by_id(db, config_id, current_user.id)
-        if not config_obj:
-            raise HTTPException(status_code=404, detail="Config not found")
-        provider = config_obj.provider
-        model_id = config_obj.model_id
-        base_url = config_obj.base_url
-        api_key = config_obj.api_key
-    else:
-        config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
-        provider = str(config["provider"] or "openai")
-        model_id = str(config["model_id"] or "gpt-4o")
-        base_url = config["base_url"]
-        api_key = config["api_key"]
-
-    result = await run_doctor(
-        provider=provider,
-        model_id=model_id,
-        base_url=str(base_url) if base_url else None,
-        api_key=str(api_key) if api_key else None,
-    )
-    return result
+    config = await ai_service.resolve_runtime_config(db, None, None, current_user.id, config_id)
+    if config["provider"] == "anthropic":
+        raise HTTPException(400, "Anthropic 请使用能力检测。")
+    return await run_doctor(provider=config["provider"], model_id=config["model_id"],
+                            base_url=config["base_url"], api_key=config["api_key"])
 
 
 @router.get("/runtime-settings/routing-profiles")
@@ -362,6 +339,7 @@ async def check_ai_runtime_capabilities(
         text_probe = await ai_service.generate_runtime_probe_text(
             db,
             owner_id=current_user.id,
+            config_id=config_id,
             requested_provider=payload.provider,
             requested_model_id=payload.model_id,
             instruction="你是运行时能力探测器。请只返回 OK。",
@@ -369,8 +347,10 @@ async def check_ai_runtime_capabilities(
             max_tokens=32,
         )
         text_generation = _capability_available("可用", "基础文本生成请求已成功返回。")
+    except HTTPException:
+        raise
     except Exception as exc:
-        detail = str(exc)
+        detail = wrap_llm_error(exc)
         fallback_provider = payload.provider or "openai"
         fallback_model_id = payload.model_id or "gpt-4o"
         return AIRuntimeCapabilityCheckResponse(
@@ -389,6 +369,7 @@ async def check_ai_runtime_capabilities(
         structured_probe = await ai_service.generate_runtime_probe_text(
             db,
             owner_id=current_user.id,
+            config_id=config_id,
             requested_provider=provider,
             requested_model_id=model_id,
             instruction=(
@@ -403,8 +384,10 @@ async def check_ai_runtime_capabilities(
         if not isinstance(parsed, dict) or "ok" not in parsed:
             raise ValueError("结构化探测返回了非预期 JSON 结构")
         structured_output = _capability_available("可用", "模型可以稳定返回可解析 JSON，适合当前结构化助手链路。")
+    except HTTPException:
+        raise
     except Exception as exc:
-        structured_output = _capability_failed("不稳定", str(exc))
+        structured_output = _capability_failed("不稳定", wrap_llm_error(exc))
 
     return AIRuntimeCapabilityCheckResponse(
         provider=provider,

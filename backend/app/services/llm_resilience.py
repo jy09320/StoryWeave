@@ -54,7 +54,7 @@ class PartialResponseError(Exception):
     """Stream interrupted but partial content is salvageable."""
 
     def __init__(self, partial_content: str, cause: Exception):
-        super().__init__(f"Stream interrupted after {len(partial_content)} chars: {cause}")
+        super().__init__(f"Stream interrupted after {len(partial_content)} chars: {type(cause).__name__}")
         self.partial_content = partial_content
         self.cause = cause
 
@@ -159,7 +159,7 @@ async def with_transient_retry(
             wait_ms = 800 * (attempt + 1)
             logger.warning(
                 "[%s] Transient error (attempt %d/%d), retrying in %dms: %s",
-                label, attempt + 1, max_retries + 1, wait_ms, error,
+                label, attempt + 1, max_retries + 1, wait_ms, type(error).__name__,
             )
             await asyncio.sleep(wait_ms / 1000)
     raise last_error  # type: ignore[misc]
@@ -190,7 +190,7 @@ async def stream_with_salvage(
         if len(partial) >= MIN_SALVAGEABLE_CHARS:
             logger.warning(
                 "[%s] Stream interrupted after %d chars, salvaging partial response: %s",
-                label, len(partial), exc,
+                label, len(partial), type(exc).__name__,
             )
             raise PartialResponseError(partial, exc) from exc
         raise

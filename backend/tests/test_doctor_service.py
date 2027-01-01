@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
-
+import httpx
 import pytest
 
 from app.services.doctor_service import run_doctor
+
+
+@pytest.fixture(autouse=True)
+def offline_provider(monkeypatch):
+    async def reject(self, request):
+        return httpx.Response(401, request=request, json={"error": {"message": "invalid test credential"}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)
 
 
 class TestDoctorService:

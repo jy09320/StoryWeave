@@ -9,7 +9,8 @@ from app.models.project import Character
 from app.models.user import User
 from app.schemas.project import CharacterCreate, CharacterResponse, CharacterUpdate
 from app.services.portrait_service import portrait_service
-from app.services.runtime_ai_config import runtime_ai_config_service
+from app.services.ai_service import ai_service
+from app.services.byok import endpoint
 
 router = APIRouter()
 
@@ -58,17 +59,21 @@ async def create_character(
     return character
 
 
+async def _portrait_config(db, owner_id):
+    config = await ai_service.resolve_runtime_config(db, None, None, owner_id)
+    if config["service"] != "bailian" or config["base_url"] != endpoint("bailian", None):
+        raise HTTPException(400, "形象生成仅使用百炼服务，请先激活对应的个人配置。")
+    return config
+
+
 @router.get("/portrait-models")
 async def list_portrait_models(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Return available image model IDs from the user's runtime config."""
-    config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
-    api_key = config.get("api_key")
-    if not api_key:
-        raise HTTPException(status_code=400, detail="请先在设置中心配置 API Key。")
-
+    config = await _portrait_config(db, current_user.id)
+    api_key = config["api_key"]
     base_url = config.get("base_url")
     models = await portrait_service.get_available_models(api_key=api_key, base_url=base_url)
     return {"models": models}
@@ -191,11 +196,8 @@ async def generate_portrait(
     source_work = project.source_work if project and project.type != "original" else None
 
     # Get API key from runtime config
-    config = await runtime_ai_config_service.get_effective_config(db, current_user.id)
-    api_key = config.get("api_key")
-    if not api_key:
-        raise HTTPException(status_code=400, detail="请先在设置中心配置 API Key 后再生成形象。")
-
+    config = await _portrait_config(db, current_user.id)
+    api_key = config["api_key"]
     base_url = config.get("base_url")
 
     try:
@@ -210,8 +212,8 @@ async def generate_portrait(
             base_url=base_url,
             model_id=body.model_id,
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"形象生成失败：{e}")
+    except Exception:
+        raise HTTPException(status_code=502, detail="形象生成失败，请检查百炼模型配置。") from None
 
     character.portrait_url = portrait_url
     await db.commit()

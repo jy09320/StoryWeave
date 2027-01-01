@@ -40,7 +40,7 @@ class ReaderEvent(BaseModel):
     text: str | None = None
     evidence_ids: list[str] = Field(default_factory=list)
     review_status: Literal["pending", "checked", "unverified", "blocked", "cancelled"] = "pending"
-    reason: Literal["conflict", "interrupted"] | None = None
+    reason: Literal["conflict", "interrupted", "configuration"] | None = None
 
 
 class DraftUpdate(BaseModel):

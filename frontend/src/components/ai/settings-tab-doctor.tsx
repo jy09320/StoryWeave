@@ -84,7 +84,7 @@ export function SettingsTabDoctor() {
             运行诊断
           </CardTitle>
           <CardDescription>
-            对 AI 运行时配置进行全面诊断，检测连接、模型可用性及各项依赖状态。
+            使用所选配置的个人 Key 获取模型列表并试发一条请求，费用由你承担。Anthropic 请在基础配置中检测。
           </CardDescription>
         </CardHeader>
         <CardContent>

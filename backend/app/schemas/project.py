@@ -683,6 +683,7 @@ class ProjectDetailResponse(ProjectResponse):
 
 
 class AIRuntimeSettingUpdate(BaseModel):
+    clear_api_key: bool = False
     provider: str = Field(default="openai", max_length=50)
     model_id: str = Field(min_length=1, max_length=100)
     base_url: str | None = Field(default=None, max_length=500)
@@ -748,6 +749,7 @@ class AIRuntimeSettingCreate(BaseModel):
 
 
 class AIRuntimeSettingPatch(BaseModel):
+    clear_api_key: bool = False
     name: str | None = Field(default=None, max_length=100)
     provider: str | None = Field(default=None, max_length=50)
     model_id: str | None = Field(default=None, max_length=100)

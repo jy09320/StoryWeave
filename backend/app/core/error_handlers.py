@@ -37,17 +37,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             content=build_error_response(
                 code="validation_error",
                 message="Request validation failed",
-                details=exc.errors(),
+                details=[{"loc": e["loc"], "type": e["type"], "msg": "Invalid value"} for e in exc.errors()],
             ),
         )
 
     @app.exception_handler(Exception)
     async def unexpected_exception_handler(_: Request, exc: Exception) -> JSONResponse:
-        import traceback, sys
-        print(f"=== UNHANDLED EXCEPTION ===", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        print(f"=== END EXCEPTION ===", file=sys.stderr)
-        sys.stderr.flush()
+        logger.error("Unhandled request error (%s)", type(exc).__name__)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=build_error_response(

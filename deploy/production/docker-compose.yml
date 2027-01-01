@@ -43,6 +43,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD:?Run scripts/init-env.sh}@db:5432/${POSTGRES_DB}
+      OUKI_TRUSTED_MODEL_URLS: ${OUKI_TRUSTED_MODEL_URLS:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Run scripts/init-env.sh}
       BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS}
 

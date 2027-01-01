@@ -25,6 +25,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Missing POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-storyweave}
+      OUKI_TRUSTED_MODEL_URLS: ${OUKI_TRUSTED_MODEL_URLS:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Missing JWT_SECRET_KEY - see DOCKER.md}
       OUKI_READER_ENABLED: ${OUKI_READER_ENABLED:-false}
     volumes:

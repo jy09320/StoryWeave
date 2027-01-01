@@ -149,7 +149,11 @@ async def rebuild(db, job: ReadingJob) -> dict:
         changed = next((row for row in rows if row.id == target), None)
         if changed:
             if len(changed.plain_text.strip()) >= 200:
-                config = await ai_service.resolve_runtime_config(read, None, None, job.owner_id)
+                try:
+                    config = await ai_service.resolve_runtime_config(read, None, None, job.owner_id)
+                except HTTPException:
+                    # Local derivation remains available without a model.
+                    config = None
             try:
                 context = await resolve_context(read, job.owner_id, StoryPoint(project_id=project_id, chapter_id=target))
             except HTTPException as exc:

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import httpx
 
+from app.services.byok import model_http
+
 logger = logging.getLogger(__name__)
 
 PORTRAITS_DIR = Path("data/portraits")
@@ -90,7 +92,7 @@ async def _submit_task(
             return data["output"]["task_id"]
         logger.warning("Submit task failed for %s: %s", model_id, data)
     except Exception as e:
-        logger.warning("Submit task error for %s: %s", model_id, e)
+        logger.warning("Submit task error for %s: %s", model_id, type(e).__name__)
     return None
 
 
@@ -122,7 +124,7 @@ async def _poll_task(
                 logger.warning("Task %s ended with status %s", task_id, status)
                 return None
         except Exception as e:
-            logger.warning("Poll task %s error: %s", task_id, e)
+            logger.warning("Poll task %s error: %s", task_id, type(e).__name__)
     logger.warning("Task %s timed out after %ds", task_id, max_wait)
     return None
 
@@ -155,7 +157,7 @@ class PortraitService:
 
         models_to_try = [model_id] if model_id else [m["id"] for m in IMAGE_MODELS]
 
-        async with httpx.AsyncClient(timeout=30) as http:
+        async with model_http(timeout=30) as http:
             image_url: str | None = None
             used_model: str | None = None
 

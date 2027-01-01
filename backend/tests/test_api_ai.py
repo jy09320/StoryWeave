@@ -41,7 +41,10 @@ def _make_app(*, with_auth=True, mock_db=None, mock_user=None):
     test_app.include_router(ai_router, prefix="/ai")
 
     async def override_get_db():
-        yield mock_db or AsyncMock()
+        db = mock_db or AsyncMock()
+        db.execute.return_value = MagicMock()
+        db.execute.return_value.scalar_one_or_none.return_value = None
+        yield db
 
     from app.core.database import get_db
     test_app.dependency_overrides[get_db] = override_get_db

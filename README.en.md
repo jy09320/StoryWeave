@@ -76,6 +76,8 @@ The first run creates private database and JWT secrets, builds images, applies m
 
 **Keys are stored in plaintext in the server database.** Administrators and people with backup access may be able to read them. Prefer self-hosting with a separate, revocable key with a spending limit.
 
+Each request uses a single personal configuration. Changing the provider or address requires a new key. A blank key keeps the existing one for the same destination. Clearing a key or deleting an active configuration never selects another credential. Requests already sent to a provider cannot be recalled. Before upgrading, check existing destinations and keys. Custom gateways require the operator to add their exact base URLs to `OUKI_TRUSTED_MODEL_URLS` (comma-separated) and restart the backend. See the [provider guide](DOCKER.md#模型地址与个人凭据).
+
 Run the same command to update. Use `docker compose --env-file .env.docker down` to stop while preserving volumes. Check [API health](http://127.0.0.1:3001/api/health) and `docker compose --env-file .env.docker ps`. For port conflicts, edit `FRONTEND_PORT`, `BACKEND_PORT` or `POSTGRES_PORT` in `.env.docker` and restart. See [troubleshooting](DOCKER.md#常见问题) and [local development](CONTRIBUTING.md).
 
 ## 📁 Project Structure

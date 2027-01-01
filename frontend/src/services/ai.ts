@@ -54,6 +54,7 @@ export interface AIRuntimeConfigCreatePayload {
 }
 
 export interface AIRuntimeConfigPatchPayload {
+  clear_api_key?: boolean
   name?: string | null
   provider?: string | null
   model_id?: string | null
@@ -79,6 +80,9 @@ export interface AIRuntimeCapabilityItem {
 }
 
 export interface AIRuntimeCapabilityCheckResponse {
+  // The settings page attaches these fields to its local snapshot.
+  config_id?: string
+  config_updated_at?: string
   provider: string
   model_id: string
   checked_at: string
@@ -236,8 +240,11 @@ export async function listAIRuntimeModels(configId?: string) {
   return data
 }
 
-export async function checkAIRuntimeCapabilities(payload?: { provider?: string | null; model_id?: string | null }) {
-  const { data } = await apiClient.post<AIRuntimeCapabilityCheckResponse>('/ai/runtime-settings/capabilities/check', payload ?? {})
+export async function checkAIRuntimeCapabilities(payload?: { config_id?: string; provider?: string | null; model_id?: string | null }) {
+  const { config_id, ...body } = payload ?? {}
+  const { data } = await apiClient.post<AIRuntimeCapabilityCheckResponse>('/ai/runtime-settings/capabilities/check', body, {
+    params: { config_id },
+  })
   return data
 }
 
@@ -387,11 +394,11 @@ export function getReadableAIErrorMessage(error: unknown, options?: { pipeline?:
     return options?.pipeline ? '已停止本次 Pipeline 续写' : '已停止本次 AI 续写'
   }
 
-  // Try to extract backend error detail from axios error response
-  const axiosData = (error as any)?.response?.data?.error?.details
-    ?? (error as any)?.response?.data?.detail
-    ?? (error as any)?.response?.data?.error?.message
-  const message = axiosData || (error instanceof Error ? error.message : '')
+  type ErrorBody = { detail?: unknown; error?: { details?: unknown; message?: unknown } }
+  const body = (error as { response?: { data?: ErrorBody } } | null)?.response?.data
+  const detail = [body?.error?.details, body?.detail, body?.error?.message]
+    .find((value): value is string => typeof value === 'string' && value.length > 0)
+  const message = detail ?? (error instanceof Error ? error.message : '')
   if (/NoneType|attribute 'find'|Pipeline 请求失败/i.test(message)) {
     if (options?.debug) {
       return 'Pipeline 调试失败：上下文数据不完整，请先检查上一章或当前章节正文。'

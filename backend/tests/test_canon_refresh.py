@@ -225,9 +225,15 @@ async def test_inheritance_and_withdrawal_prevent_republication(client, db, acco
 
 async def test_model_draft_is_explicit_and_cannot_be_cited(client, db, accounts, monkeypatch):
     from app.services import llm_providers
+    from app.services.runtime_ai_config import runtime_ai_config_service
+
+    await runtime_ai_config_service.create_config(db, owner_id=accounts[0].id, name="test",
+                                                provider="openai", model_id="fake",
+                                                base_url=None, api_key="draft-only")
 
     class FakeModel:
         async def generate_text(self, **kwargs):
+            assert kwargs["api_key"] == "draft-only"
             assert "幸存" not in str(kwargs["messages"])
             return "守塔人失踪。"
 

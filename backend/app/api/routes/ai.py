@@ -22,6 +22,9 @@ from app.services.ai_service import ai_service
 from app.services.continuation_pipeline_service import continuation_pipeline_service
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.run_store import run_store
+from app.services.byok import pinned_config
+from app.services.runtime_ai_config import runtime_ai_config_service
+from app.services.llm_error_wrapper import public_error
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +55,7 @@ async def generate_text(
                     yield {"event": "message", "data": json.dumps({"content": chunk})}
             yield {"event": "done", "data": json.dumps({"status": "complete"})}
         except Exception as e:
-            yield {"event": "error", "data": json.dumps({"error": str(e)})}
+            yield {"event": "error", "data": json.dumps({"error": public_error(e)})}
 
     return EventSourceResponse(event_generator())
 
@@ -146,6 +149,7 @@ async def generate_with_continuation_pipeline(
     Poll GET /continuation/result/{request_id} for the result,
     or GET /continuation/stream/{request_id} for SSE progress.
     """
+    reference = await runtime_ai_config_service.reference(db, current_user.id)
     request_id = await run_store.create(
         owner_id=current_user.id,
         project_id=req.project_id,
@@ -184,10 +188,11 @@ async def generate_with_continuation_pipeline(
                 )
                 await run_store.succeed(request_id, result)
             except Exception as exc:
-                logger.exception("Pipeline failed for request %s", request_id)
-                await run_store.fail(request_id, str(exc))
+                logger.warning("Pipeline failed for request %s (%s)", request_id, type(exc).__name__)
+                await run_store.fail(request_id, public_error(exc))
 
-    asyncio.create_task(_run())
+    with pinned_config(reference):
+        asyncio.create_task(_run())
 
     return JSONResponse(
         status_code=202,
@@ -272,8 +277,10 @@ async def stream_pipeline_progress(
 @router.post("/continuation/stream")
 async def stream_continuation_pipeline(
     req: ReadingGenerateRequest,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    reference = await runtime_ai_config_service.reference(db, current_user.id)
     queue: asyncio.Queue[dict[str, str] | None] = asyncio.Queue()
 
     async def push_progress(payload: dict):
@@ -311,12 +318,13 @@ async def stream_continuation_pipeline(
             )
             await queue.put({"event": "complete", "data": response_payload.model_dump_json()})
         except Exception as exc:
-            await queue.put({"event": "error", "data": json.dumps({"error": str(exc)})})
+            await queue.put({"event": "error", "data": json.dumps({"error": public_error(exc)})})
         finally:
             await queue.put(None)
 
     async def event_generator():
-        task = asyncio.create_task(run_pipeline())
+        with pinned_config(reference):
+            task = asyncio.create_task(run_pipeline())
         try:
             while True:
                 item = await queue.get()
@@ -361,12 +369,10 @@ async def debug_continuation_pipeline(
             status_code=504,
             detail="Pipeline 调试超时（80秒）：模型响应过慢，请尝试切换到更快的模型（如 deepseek-v3）后重试。",
         )
-    except Exception as exc:
-        import traceback, sys
-        print(f"=== DEBUG PIPELINE ERROR ===", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        sys.stderr.flush()
+    except HTTPException:
         raise
+    except Exception as exc:
+        raise HTTPException(502, public_error(exc)) from None
 
 
 @router.post("/story-qa", response_model=StoryQAResponse)

@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session
 from app.models import ReadingJob
+from app.services.byok import MISSING_KEY, STALE_CONFIG, pinned_config
+from app.services.runtime_ai_config import runtime_ai_config_service
 
 Handler = Callable[[AsyncSession, ReadingJob], Awaitable[dict]]
 _handlers: dict[str, tuple[Handler, float]] = {}
@@ -32,8 +34,12 @@ def register(kind: str, *, timeout: float = 30, on_failure=None):
 
 
 async def enqueue(db: AsyncSession, kind: str, owner_id: str, key: str, payload: dict) -> str:
+    # A replay of the same request keeps its original reference even after a settings change.
+    stored = payload
+    if kind in {"reader", "memory", "hypothesis"}:
+        stored = {**payload, "_config": await runtime_ai_config_service.reference(db, owner_id)}
     job_id = await db.scalar(
-        insert(ReadingJob).values(kind=kind, owner_id=owner_id, key=key, payload=payload)
+        insert(ReadingJob).values(kind=kind, owner_id=owner_id, key=key, payload=stored)
         .on_conflict_do_nothing(index_elements=["owner_id", "kind", "key"]).returning(ReadingJob.id)
     )
     if job_id:
@@ -41,7 +47,7 @@ async def enqueue(db: AsyncSession, kind: str, owner_id: str, key: str, payload:
     existing = (await db.execute(select(ReadingJob.id, ReadingJob.payload).filter_by(
         kind=kind, owner_id=owner_id, key=key,
     ))).one()
-    if existing.payload != payload:
+    if {k: v for k, v in existing.payload.items() if k != "_config"} != payload:
         raise HTTPException(409, "Job key already used with a different request")
     return existing.id
 
@@ -84,21 +90,22 @@ async def run_once() -> bool:
     async with async_session() as db:
         try:
             async with asyncio.timeout(timeout):
-                result = await handler(db, job)
+                with pinned_config(job.payload.get("_config", {})):
+                    result = await handler(db, job)
             if await db.scalar(finish.values(status="done", result=result)):
                 await db.commit()
             # Lost lease: the session context rolls back all staged work.
             return True
         except TimeoutError:
             error = "timeout"
-        except HTTPException:
-            error = "invalid_input"
+        except HTTPException as exc:
+            error = "configuration" if exc.detail in (MISSING_KEY, STALE_CONFIG) else "invalid_input"
         except Exception as exc:
             # Avoid exposing provider URLs, credentials or private content.
             logger.warning("Reading job %s failed (%s)", job.id, type(exc).__name__)
             error = "unavailable"
         await db.rollback()
-        retry = job.attempts < MAX_ATTEMPTS and error != "invalid_input"
+        retry = job.attempts < MAX_ATTEMPTS and error not in ("invalid_input", "configuration")
         updated = await db.scalar(finish.values(
             status="queued" if retry else "failed", error=error,
             lease_until=func.now() + timedelta(seconds=2 ** (job.attempts - 1)),

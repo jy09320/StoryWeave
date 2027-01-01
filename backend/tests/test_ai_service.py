@@ -11,6 +11,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.services.ai_service import AIService
 
@@ -259,65 +260,44 @@ class TestResolveRuntimeConfigAnthropic:
         return AIService()
 
     @pytest.mark.asyncio
-    async def test_anthropic_uses_db_api_key(self, service):
-        """When DB has api_key configured, Anthropic should use it."""
-        db = AsyncMock()
-
-        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
-             patch("app.services.ai_service.settings") as mock_settings:
+    async def test_anthropic_uses_db_api_key(self, service, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-anthropic-key")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://env-anthropic.example.com")
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config:
             mock_config.get_effective_config = AsyncMock(return_value={
-                "provider": "anthropic",
-                "model_id": "claude-sonnet-4-20250514",
-                "api_key": "db-anthropic-key",
-                "base_url": "https://db-anthropic.example.com",
+                "provider": "anthropic", "model_id": "claude-sonnet-4-20250514",
+                "api_key": "db-anthropic-key", "base_url": None,
             })
-            mock_settings.ANTHROPIC_API_KEY = "env-anthropic-key"
-            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
-
-            result = await service.resolve_runtime_config(db, "anthropic", None)
-
+            result = await service.resolve_runtime_config(AsyncMock(), "anthropic", None, "owner")
         assert result["api_key"] == "db-anthropic-key"
-        assert result["base_url"] == "https://db-anthropic.example.com"
+        assert result["base_url"] == "https://api.anthropic.com"
         assert result["service"] == "anthropic"
 
     @pytest.mark.asyncio
-    async def test_anthropic_falls_back_to_env_key(self, service):
-        """When DB api_key is None/empty, Anthropic should fall back to env var."""
-        db = AsyncMock()
-
-        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
-             patch("app.services.ai_service.settings") as mock_settings:
+    async def test_anthropic_rejects_env_fallback(self, service, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-anthropic-key")
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config:
             mock_config.get_effective_config = AsyncMock(return_value={
-                "provider": "anthropic",
-                "model_id": "claude-sonnet-4-20250514",
-                "api_key": None,
-                "base_url": None,
+                "provider": "anthropic", "model_id": "claude-sonnet-4-20250514",
+                "api_key": None, "base_url": None,
             })
-            mock_settings.ANTHROPIC_API_KEY = "env-anthropic-key"
-            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
-
-            result = await service.resolve_runtime_config(db, "anthropic", None)
-
-        assert result["api_key"] == "env-anthropic-key"
-        assert result["base_url"] == "https://env-anthropic.example.com"
+            with pytest.raises(HTTPException, match="请填入自己的 Key"):
+                await service.resolve_runtime_config(AsyncMock(), "anthropic", None, "owner")
 
     @pytest.mark.asyncio
-    async def test_anthropic_base_url_from_db(self, service):
-        """When DB base_url is provided, it should be used for Anthropic."""
-        db = AsyncMock()
-
-        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config, \
-             patch("app.services.ai_service.settings") as mock_settings:
+    async def test_anthropic_base_url_from_db(self, service, monkeypatch):
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "OUKI_TRUSTED_MODEL_URLS", "https://custom-proxy.example.com")
+        with patch("app.services.ai_service.runtime_ai_config_service") as mock_config:
             mock_config.get_effective_config = AsyncMock(return_value={
                 "provider": "anthropic",
                 "model_id": "claude-sonnet-4-20250514",
                 "api_key": "db-key",
                 "base_url": "https://custom-proxy.example.com",
             })
-            mock_settings.ANTHROPIC_API_KEY = "env-key"
-            mock_settings.ANTHROPIC_BASE_URL = "https://env-anthropic.example.com"
-
-            result = await service.resolve_runtime_config(db, "anthropic", None)
+            result = await service.resolve_runtime_config(AsyncMock(), "anthropic", None, "owner")
 
         assert result["base_url"] == "https://custom-proxy.example.com"
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Spinner, PencilSimple, Plus, HardDrives, Star, Trash, X } from '@phosphor-icons/react'
 import { toast } from 'sonner'
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   clearAIRuntimeCapabilitySnapshot,
   getCapabilityStatusMeta,
-  matchAIRuntimeCapabilitySnapshot,
+  readAIRuntimeCapabilitySnapshot,
   saveAIRuntimeCapabilitySnapshot,
 } from '@/lib/ai-runtime-capabilities'
 import { queryClient } from '@/lib/query-client'
@@ -24,6 +24,7 @@ import {
   getAIRuntimeSettings,
   listAIRuntimeConfigs,
   listAIRuntimeModels,
+  listProviders,
   updateAIRuntimeConfig,
   type AIRuntimeCapabilityCheckResponse,
   type AIRuntimeCapabilityItem,
@@ -94,19 +95,16 @@ export function SettingsTabBasic() {
     queryFn: listAIRuntimeConfigs,
   })
 
+  const presets = useQuery({ queryKey: ['model-provider-presets'], queryFn: listProviders })
   const [form, setForm] = useState<ConfigFormState>(emptyFormState)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [availableModels, setAvailableModels] = useState<AIModelOption[]>([])
   const [isLoadingModels, setIsLoadingModels] = useState(false)
-  const [capabilityResult, setCapabilityResult] = useState<AIRuntimeCapabilityCheckResponse | null>(null)
-
-  useEffect(() => {
-    if (!runtimeSettingsQuery.data) return
-    setCapabilityResult(matchAIRuntimeCapabilitySnapshot(runtimeSettingsQuery.data))
-  }, [runtimeSettingsQuery.data])
-
+  const [probe, setProbe] = useState<AIRuntimeCapabilityCheckResponse | null>(readAIRuntimeCapabilitySnapshot)
   const activeConfig = configsQuery.data?.find((c) => c.is_active) ?? null
+  const capabilityResult = activeConfig?.api_key_masked && probe?.config_id === activeConfig.id &&
+    probe.config_updated_at === activeConfig.updated_at ? probe : null
 
   const modelOptions = useMemo(
     () =>
@@ -119,23 +117,30 @@ export function SettingsTabBasic() {
     [availableModels, form.modelId, form.provider, runtimeSettingsQuery.data?.model_id],
   )
 
-  const hasSavedKey = Boolean(
-    editingId
-      ? configsQuery.data?.find((c) => c.id === editingId)?.api_key_masked
-      : runtimeSettingsQuery.data?.api_key_masked,
-  )
+  const editingConfig = configsQuery.data?.find((config) => config.id === editingId)
+  const hasSavedKey = Boolean(editingConfig?.api_key_masked)
+  const destinationChanged = editingConfig && (editingConfig.provider !== form.provider ||
+    (editingConfig.base_url ?? '') !== form.baseUrl.trim())
+  const selectedAddress = form.baseUrl.trim() || (form.provider === 'anthropic'
+    ? 'https://api.anthropic.com'
+    : presets.data?.find((p) => p.id === form.provider)?.base_url)
+  const canLoadModels = hasSavedKey && !destinationChanged && !form.apiKey && form.provider !== 'anthropic'
+
+  function resetProbe() {
+    clearAIRuntimeCapabilitySnapshot()
+    setProbe(null)
+  }
 
   // --- mutations ---
 
   const createMutation = useMutation({
     mutationFn: createAIRuntimeConfig,
+    gcTime: 0,
     onSuccess: async () => {
+      resetProbe()
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-configs'] })
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-settings'] })
-      setShowForm(false)
-      setEditingId(null)
-      setForm(emptyFormState)
-      setAvailableModels([])
+      handleCancel()
       toast.success('配置已创建')
     },
     onError: (error) => {
@@ -144,14 +149,13 @@ export function SettingsTabBasic() {
   })
 
   const patchMutation = useMutation({
+    gcTime: 0,
     mutationFn: ({ id, ...payload }: { id: string } & Record<string, unknown>) => updateAIRuntimeConfig(id, payload),
     onSuccess: async () => {
+      resetProbe()
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-configs'] })
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-settings'] })
-      setShowForm(false)
-      setEditingId(null)
-      setForm(emptyFormState)
-      setAvailableModels([])
+      handleCancel()
       toast.success('配置已更新')
     },
     onError: (error) => {
@@ -162,8 +166,10 @@ export function SettingsTabBasic() {
   const deleteMutation = useMutation({
     mutationFn: deleteAIRuntimeConfig,
     onSuccess: async () => {
+      resetProbe()
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-configs'] })
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-settings'] })
+      handleCancel()
       toast.success('配置已删除')
     },
     onError: (error) => {
@@ -174,10 +180,9 @@ export function SettingsTabBasic() {
   const activateMutation = useMutation({
     mutationFn: activateAIRuntimeConfig,
     onSuccess: async () => {
+      resetProbe()
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-configs'] })
       await queryClient.invalidateQueries({ queryKey: ['ai-runtime-settings'] })
-      clearAIRuntimeCapabilitySnapshot()
-      setCapabilityResult(null)
       toast.success('已切换活跃配置')
     },
     onError: (error) => {
@@ -186,10 +191,12 @@ export function SettingsTabBasic() {
   })
 
   const capabilityMutation = useMutation({
-    mutationFn: checkAIRuntimeCapabilities,
-    onSuccess: (result) => {
-      saveAIRuntimeCapabilitySnapshot(result)
-      setCapabilityResult(result)
+    mutationFn: (config: AIRuntimeConfig) =>
+      checkAIRuntimeCapabilities({ config_id: config.id, provider: config.provider, model_id: config.model_id }),
+    onSuccess: (result, config) => {
+      const snapshot = { ...result, config_id: config.id, config_updated_at: config.updated_at }
+      saveAIRuntimeCapabilitySnapshot(snapshot)
+      setProbe(snapshot)
       toast.success('已完成运行时能力检测')
     },
     onError: (error) => {
@@ -227,10 +234,6 @@ export function SettingsTabBasic() {
   }
 
   function handleDelete(config: AIRuntimeConfig) {
-    if (config.is_active) {
-      toast.error('不能删除当前活跃的配置')
-      return
-    }
     if (window.confirm(`确定要删除配置「${config.name}」吗？`)) {
       deleteMutation.mutate(config.id)
     }
@@ -242,10 +245,10 @@ export function SettingsTabBasic() {
   }
 
   async function handleLoadModels() {
+    if (!canLoadModels || !editingId) return
     setIsLoadingModels(true)
     try {
-      const configId = editingId ?? undefined
-      const response = await listAIRuntimeModels(configId)
+      const response = await listAIRuntimeModels(editingId)
       setAvailableModels(response.models)
       toast.success(`已获取 ${response.models.length} 个可用模型`)
     } catch (error) {
@@ -271,6 +274,15 @@ export function SettingsTabBasic() {
       return
     }
 
+    if (form.provider === 'openai_compatible' && !form.baseUrl.trim()) {
+      toast.error('请填写兼容服务的 Base URL')
+      return
+    }
+    if (destinationChanged && !apiKey) {
+      toast.error('更换服务商或地址，请重新填写 Key')
+      return
+    }
+
     if (editingId) {
       const patch: Record<string, unknown> = { name, provider: form.provider, model_id: modelId, base_url: form.baseUrl.trim() || null }
       if (apiKey) patch.api_key = apiKey
@@ -292,7 +304,7 @@ export function SettingsTabBasic() {
 
   function handleCheckCapabilities() {
     if (activeConfig) {
-      capabilityMutation.mutate({ provider: activeConfig.provider, model_id: activeConfig.model_id })
+      capabilityMutation.mutate(activeConfig)
     }
   }
 
@@ -329,7 +341,6 @@ export function SettingsTabBasic() {
     )
   }
 
-  const settings = runtimeSettingsQuery.data
   const configs = configsQuery.data ?? []
   const isSaving = createMutation.isPending || patchMutation.isPending
 
@@ -417,8 +428,8 @@ export function SettingsTabBasic() {
                           size="icon"
                           className="size-8 text-destructive hover:text-destructive"
                           onClick={(e) => { e.stopPropagation(); handleDelete(config) }}
-                          disabled={active}
-                          title={active ? '不能删除活跃配置' : '删除'}
+                          disabled={deleteMutation.isPending}
+                          title="删除"
                         >
                           <Trash className="size-3.5" />
                         </Button>
@@ -459,7 +470,10 @@ export function SettingsTabBasic() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground/85">模型提供商</label>
-                    <Select value={form.provider} onValueChange={(value) => setForm((prev) => ({ ...prev, provider: value }))}>
+                    <Select value={form.provider} onValueChange={(value) => {
+                      setAvailableModels([])
+                      setForm((prev) => ({ ...prev, provider: value, baseUrl: '', apiKey: '', modelId: '' }))
+                    }}>
                       <SelectTrigger>
                         <SelectValue placeholder="选择模型提供商" />
                       </SelectTrigger>
@@ -475,18 +489,12 @@ export function SettingsTabBasic() {
 
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground/85">默认模型</label>
-                    <Select value={form.modelId} onValueChange={(value) => setForm((prev) => ({ ...prev, modelId: value }))}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="选择默认模型" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {modelOptions.map((modelId) => (
-                          <SelectItem key={modelId} value={modelId}>
-                            {modelId}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Input aria-label="默认模型" list="runtime-models" value={form.modelId}
+                      placeholder="选择或输入模型 ID"
+                      onChange={(event) => setForm((prev) => ({ ...prev, modelId: event.target.value }))} />
+                    <datalist id="runtime-models">
+                      {modelOptions.map((id) => <option key={id} value={id} />)}
+                    </datalist>
                   </div>
                 </div>
 
@@ -498,7 +506,10 @@ export function SettingsTabBasic() {
                     <Input
                       id="config-base-url"
                       value={form.baseUrl}
-                      onChange={(event) => setForm((prev) => ({ ...prev, baseUrl: event.target.value }))}
+                      onChange={(event) => {
+                        setAvailableModels([])
+                        setForm((prev) => ({ ...prev, baseUrl: event.target.value, apiKey: '' }))
+                      }}
                       placeholder={form.provider === 'anthropic' ? '例如 https://api.anthropic.com' : '例如 https://api.openai.com/v1'}
                     />
                   </div>
@@ -509,13 +520,15 @@ export function SettingsTabBasic() {
                       variant="outline"
                       className="w-full"
                       onClick={handleLoadModels}
-                      disabled={isLoadingModels || (!hasSavedKey && !form.apiKey.trim())}
+                      disabled={isLoadingModels || !canLoadModels}
                       type="button"
                     >
                       {isLoadingModels ? '获取中...' : '刷新模型列表'}
                     </Button>
-                    {!hasSavedKey && !form.apiKey.trim() ? (
-                      <div className="text-xs leading-5 text-amber-300">请先填写 API Key，再刷新模型列表。</div>
+                    {!canLoadModels ? (
+                      <div className="text-xs leading-5 text-muted-foreground">
+                        {form.provider === 'anthropic' ? '请手动填写模型 ID。' : '保存后可在编辑时刷新列表。'}
+                      </div>
                     ) : null}
                   </div>
                 </div>
@@ -527,13 +540,25 @@ export function SettingsTabBasic() {
                   <Input
                     id="config-api-key"
                     type="password"
+                    autoComplete="new-password"
                     value={form.apiKey}
                     onChange={(event) => setForm((prev) => ({ ...prev, apiKey: event.target.value }))}
-                    placeholder={hasSavedKey ? '留空则沿用当前已保存的 API Key' : '首次保存时必须填写 API Key'}
+                    placeholder={destinationChanged ? '地址已变更，请重新填写 Key' : hasSavedKey ? '留空保留本配置的 Key' : '请填入自己的 Key'}
                   />
-                  {hasSavedKey ? (
-                    <div className="text-xs text-muted-foreground">当前已保存 Key。再次打开页面时不会回填明文。</div>
+                  {hasSavedKey && editingId ? (
+                    <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => {
+                      if (window.confirm('清除本配置的 Key？该配置将暂停模型调用，未保存的修改将丢弃。')) {
+                        patchMutation.mutate({ id: editingId, clear_api_key: true })
+                      }
+                    }}>
+                      清除已保存的 Key
+                    </Button>
                   ) : null}
+                  <div className="space-y-1 rounded-lg border border-border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
+                    <p className="break-all">请求将发往 {selectedAddress || (form.provider === 'openai_compatible'
+                      ? '待填写的兼容服务地址' : form.provider + ' 默认地址')}，模型为 {form.modelId.trim() || '待填写'}。调用费用由你承担。</p>
+                    <p>Key 以明文保存在服务端数据库，站点管理员及数据库或备份访问者可能读取。建议自部署，使用单独、有限额、可撤销的 Key。</p>
+                  </div>
                 </div>
 
                 {availableModels.length > 0 ? (
@@ -604,13 +629,13 @@ export function SettingsTabBasic() {
                 variant="outline"
                 size="sm"
                 onClick={handleCheckCapabilities}
-                disabled={capabilityMutation.isPending || !activeConfig}
+                disabled={capabilityMutation.isPending || !activeConfig?.api_key_masked}
               >
                 {capabilityMutation.isPending ? '检测中...' : '检测能力'}
               </Button>
             </div>
             <CardDescription>
-              兼容性检测的是当前已生效的运行时配置，不代表所有网关具备同等兼容性。
+              检测会使用当前配置发起模型请求，提供商可能收费。
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-sm text-foreground/85">
@@ -620,16 +645,16 @@ export function SettingsTabBasic() {
                   <div>配置名：{activeConfig.name}</div>
                   <div className="mt-2">提供商：<ProviderLabel provider={activeConfig.provider} /></div>
                   <div className="mt-2">默认模型：{activeConfig.model_id}</div>
-                  <div className="mt-2">来源：{settings.source === 'database' ? '运行时配置接口' : '环境变量'}</div>
+                  <div className="mt-2">来源：个人配置</div>
                 </div>
                 <div className="rounded-xl border border-border bg-muted/35 p-4">
                   <div>Base URL：{activeConfig.base_url || '使用默认地址'}</div>
-                  <div className="mt-2">Key：{activeConfig.api_key_masked || '未展示'}</div>
+                  <div className="mt-2">Key：{activeConfig.api_key_masked || '未配置'}</div>
                 </div>
               </>
             ) : (
               <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-sm text-muted-foreground">
-                还没有任何配置。点击「新增配置」创建一个。
+                当前没有生效的配置。请选择已有配置或新增配置。
               </div>
             )}
             {!activeConfig?.api_key_masked ? <div className="text-xs text-amber-300">请先保存可用的 API Key，再进行能力检测。</div> : null}

@@ -19,6 +19,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from app.services.byok import endpoint, model_http
 from app.services.model_cards import (
     clamp_temperature,
     get_provider_preset,
@@ -61,7 +62,7 @@ async def run_doctor(
     report["checks"].append({
         "name": "API Key",
         "status": "ok",
-        "message": f"已配置（{api_key[:4]}***{api_key[-4:] if len(api_key) > 8 else '***'}）",
+        "message": "已配置",
     })
 
     # Step 2: Guess service from base_url
@@ -83,7 +84,7 @@ async def run_doctor(
         })
 
     # Step 3: Probe /models endpoint
-    effective_url = base_url or (preset.base_url if preset else "https://api.openai.com/v1")
+    effective_url = endpoint(service, base_url)
     models_result = await _probe_models(effective_url, api_key)
 
     if models_result["success"]:
@@ -132,14 +133,6 @@ async def run_doctor(
 
     # Step 5: Inference probe
     effective_model = model_id or "gpt-4o"
-    if models_result["success"] and models_result.get("sample_models"):
-        # Try to find a known model in the available list
-        available = [m.lower() for m in models_result["sample_models"]]
-        for candidate in [effective_model, "gpt-4o", "deepseek-chat", "claude-3-5-sonnet"]:
-            if candidate.lower() in available:
-                effective_model = candidate
-                break
-
     # Apply temperature clamping for the probe
     probe_temp, _ = clamp_temperature(service, effective_model, 0.7)
 
@@ -199,8 +192,8 @@ async def run_doctor(
 async def _probe_models(base_url: str, api_key: str) -> dict[str, Any]:
     """Probe the /models endpoint."""
     try:
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-        response = await asyncio.wait_for(client.models.list(), timeout=10)
+        async with AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=model_http(30), max_retries=0) as client:
+            response = await asyncio.wait_for(client.models.list(), timeout=10)
         models = [m.id for m in response.data]
         return {
             "success": True,
@@ -210,7 +203,7 @@ async def _probe_models(base_url: str, api_key: str) -> dict[str, Any]:
     except asyncio.TimeoutError:
         return {"success": False, "error": "连接超时（10秒）"}
     except Exception as exc:
-        return {"success": False, "error": str(exc)[:200]}
+        return {"success": False, "error": wrap_llm_error(exc)}
 
 
 async def _probe_inference(
@@ -221,22 +214,22 @@ async def _probe_inference(
 ) -> dict[str, Any]:
     """Send a minimal inference probe."""
     try:
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
-        start = time.monotonic()
-        response = await asyncio.wait_for(
-            client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "Say OK"}],
-                max_tokens=16,
-                temperature=temperature,
-            ),
-            timeout=30,
-        )
+        async with AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=model_http(30), max_retries=0) as client:
+            start = time.monotonic()
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": "Say OK"}],
+                    max_tokens=16,
+                    temperature=temperature,
+                ),
+                timeout=30,
+            )
         latency_ms = int((time.monotonic() - start) * 1000)
         content = response.choices[0].message.content if response.choices else ""
         return {
             "success": True,
-            "response": content.strip()[:100],
+            "response": "已收到响应" if content.strip() else "空响应",
             "latency_ms": latency_ms,
         }
     except asyncio.TimeoutError:
