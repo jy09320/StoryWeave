@@ -372,3 +372,22 @@ async def test_separate_goals_preserve_wish_order_independent_of_generated_ids(d
     assert resp.status_code == 200
     ctx = await resolve_context(db, accounts[0].id, StoryPoint(**params(resp.json())))
     assert ctx.constraints == ["先查清谁是熄灯人", "最后让兄妹重逢"]
+
+
+async def test_withdrawal_while_resolving_invalidates_evidence(client, db, accounts, stories, monkeypatch):
+    from fastapi import HTTPException
+    from app.schemas.reading import StoryPoint
+    from app.services import reading_context
+
+    story, _, (_, _, voice, _) = stories
+    evidence = reading_context._evidence
+
+    async def withdraw_after_read(*args):
+        rows = await evidence(*args)
+        assert (await client.post(f"canon/sources/{voice.source_id}/revoke")).status_code == 200
+        return rows
+
+    monkeypatch.setattr(reading_context, "_evidence", withdraw_after_read)
+    with pytest.raises(HTTPException) as stale:
+        await reading_context.resolve_context(db, accounts[0].id, StoryPoint(**params(story)))
+    assert stale.value.status_code == 409 and stale.value.detail["code"] == "stale_context"

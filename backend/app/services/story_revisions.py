@@ -30,7 +30,7 @@ class StoryChange:
 @dataclass(frozen=True)
 class SavedRevision:
     chapter_id: str
-    revision_id: str
+    revision_id: str | None  # An untouched chapter has no stored revision on a no-op.
     state_version: int
 
 
@@ -121,6 +121,10 @@ async def _delete_chapter(db, chapter, previous_id):
 
 
 async def _update_manual_memory(db, chapter, revision_id, patch):
+    if not patch:
+        raise HTTPException(422, "Empty memory update")
+    patch = {key: [] if value is None and not key.startswith("summary_") else value
+             for key, value in patch.items()}
     memory = await db.scalar(select(ChapterMemory).filter_by(project_id=chapter.project_id, chapter_id=chapter.id)
                              .execution_options(populate_existing=True))
     if not memory:
@@ -133,14 +137,14 @@ async def _update_manual_memory(db, chapter, revision_id, patch):
                                    .select_from(ChapterMemory).where(ChapterMemory.id == memory.id))
         _snapshot(db, chapter, "manual", revision_id, {"memory": original})
     for key, value in patch.items():
-        setattr(memory, key, [] if value is None and not key.startswith("summary_") else value)
+        setattr(memory, key, value)
     return True
 
 
-async def _update_body(db, owner_id, chapter, head, change):
+async def _body_changes(db, owner_id, chapter, head, change):
     if change.operation == "undo":
-        current = await get_revision(db, owner_id, chapter.project_id, head.revision_id)
-        if not current.previous_id:
+        current = await get_revision(db, owner_id, chapter.project_id, head.revision_id) if head else None
+        if not current or not current.previous_id:
             raise HTTPException(409, "No earlier chapter revision")
         previous = await get_revision(db, owner_id, chapter.project_id, current.previous_id)
         values = dict(content=previous.content, plain_text=previous.plain_text, status=previous.status)
@@ -154,9 +158,18 @@ async def _update_body(db, owner_id, chapter, head, change):
             values["plain_text"] = None
         if "plain_text" in values and "content" not in values and values["plain_text"] != chapter.plain_text:
             values["content"] = None
-    changes = {key: value for key, value in values.items() if getattr(chapter, key) != value}
-    if not changes and change.operation != "create":
-        return False
+    if any(key in values and values[key] is None for key in ("title", "order_index", "status")):
+        raise HTTPException(422, "Chapter title, position and status cannot be null")
+    if change.operation == "create" or "order_index" in values:
+        position = values.get("order_index", chapter.order_index)
+        if position < 1 or await db.scalar(select(Chapter.id).where(
+            Chapter.project_id == chapter.project_id, Chapter.id != chapter.id, Chapter.order_index == position
+        ).limit(1)):
+            raise HTTPException(422, "Invalid or occupied chapter position")
+    return {key: value for key, value in values.items() if getattr(chapter, key) != value}
+
+
+async def _update_body(db, chapter, head, operation, changes):
     if {"content", "plain_text"} & changes.keys() and (chapter.content or chapter.plain_text):
         db.add(ChapterVersion(chapter_id=chapter.id, content=chapter.content or "",
                               plain_text=chapter.plain_text, word_count=chapter.word_count,
@@ -165,10 +178,9 @@ async def _update_body(db, owner_id, chapter, head, change):
         setattr(chapter, key, value)
     if {"content", "plain_text", "status"} & changes.keys():
         chapter.word_count = len(chapter.plain_text or "")
-        revision_id = _snapshot(db, chapter, change.operation, head.revision_id)
+        revision_id = _snapshot(db, chapter, operation, head.revision_id)
         await db.flush()
         head.revision_id = revision_id
-    return True
 
 
 async def write_revision(db: AsyncSession, owner_id: str, change: StoryChange) -> SavedRevision:
@@ -178,31 +190,38 @@ async def write_revision(db: AsyncSession, owner_id: str, change: StoryChange) -
     if not chapter:
         raise HTTPException(404, "Chapter not found")
     head = await db.get(StoryHead, chapter.id, populate_existing=True)
+    revision_id = head.revision_id if head else None
+    operation = change.operation
+    changed = True
+    updates = {}
+    if operation in {"save", "accept", "undo", "create"}:
+        updates = await _body_changes(db, owner_id, chapter, head, change)
+        changed = bool(updates) or operation == "create"
+    elif operation == "reorder":
+        chapters = list(await db.scalars(select(Chapter).filter_by(project_id=change.project_id)
+                                          .execution_options(populate_existing=True)))
+        order = change.patch
+        if (set(order) != {c.id for c in chapters} or len(set(order.values())) != len(chapters)
+                or any(index is None or index < 1 for index in order.values())):
+            raise HTTPException(400, "Invalid chapter order")
+        changed = any(c.order_index != order[c.id] for c in chapters)
+        for item in chapters:
+            item.order_index = order[item.id]
+    elif operation == "manual":
+        changed = await _update_manual_memory(db, chapter, revision_id, change.patch)
+    elif operation not in {"delete", "refresh"}:
+        raise HTTPException(422, "Unknown revision operation")
+    if not changed:
+        return SavedRevision(chapter.id, revision_id, binding.state_version)
     if head is None:
         head = StoryHead(chapter_id=chapter.id, revision_id=_snapshot(db, chapter, "baseline"))
-    changed = True
-    operation = change.operation
     if operation == "delete":
         revision_id = await _delete_chapter(db, chapter, head.revision_id)
     else:
-        if operation in {"save", "accept", "undo", "create"}:
-            changed = await _update_body(db, owner_id, chapter, head, change)
-        elif operation == "reorder":
-            chapters = list(await db.scalars(select(Chapter).filter_by(project_id=change.project_id)
-                                              .execution_options(populate_existing=True)))
-            order = change.patch
-            if set(order) != {c.id for c in chapters} or len(set(order.values())) != len(chapters):
-                raise HTTPException(400, "Invalid chapter order")
-            changed = any(c.order_index != order[c.id] for c in chapters)
-            for item in chapters:
-                item.order_index = order[item.id]
-        elif operation == "manual":
-            changed = await _update_manual_memory(db, chapter, head.revision_id, change.patch)
-        elif operation != "refresh":
-            raise HTTPException(422, "Unknown revision operation")
+        if updates:
+            await _update_body(db, chapter, head, operation, updates)
         revision_id = head.revision_id
         await db.flush()
         db.add(head)
-    if changed:
-        await _advance(db, owner_id, binding, chapter.id)
+    await _advance(db, owner_id, binding, chapter.id)
     return SavedRevision(chapter.id, revision_id, binding.state_version)

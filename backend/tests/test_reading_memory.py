@@ -318,3 +318,78 @@ async def test_unavailable_model_still_builds_from_saved_text(client, db, accoun
     assert await reading_jobs.run_once()
     current = await current_memory(db, accounts[0].id, project, first)
     assert current.payload["summary_short"].startswith("保留正文。")
+
+
+async def test_reorder_mid_context_is_discarded_before_provider(client, story, db, monkeypatch):
+    from app.services import reading_context
+
+    project, (first, second, third) = story
+    await save(client, third, 0, "不可混入的原第三章。", status="done")
+    await save(client, second, 1, "原第二章。" * 50, status="done")
+    assert await reading_jobs.run_once()
+    epoch = reading_context.source_epoch
+    sent = []
+
+    async def interleave(*args):
+        result = await epoch(*args)
+        monkeypatch.setattr(reading_context, "source_epoch", epoch)
+        response = await client.put(f"chapters/reorder/{project}?expected_version=2", json=[
+            dict(id=cid, order_index=i) for i, cid in enumerate((third, first, second), 1)])
+        assert response.status_code == 200
+        return result
+
+    class Provider:
+        async def generate_text(self, *, messages, **kwargs):
+            sent.append(messages)
+            return "{}"
+
+    monkeypatch.setattr(reading_context, "source_epoch", interleave)
+    monkeypatch.setattr("app.services.llm_providers.get_provider", lambda _: Provider())
+    assert await reading_jobs.run_once()
+    assert sent == []
+    assert (await client.get(f"chapters/{second}")).json()["order_index"] == 3
+    result = await db.scalar(select(ReadingJob.result).filter_by(kind="memory", key=f"{project}:2"))
+    assert result == {"obsolete": True}
+
+
+async def test_order_collisions_and_invalid_single_edits_do_not_change_story(client, story, db):
+    project, (first, _, _) = story
+    created = await client.post("chapters/", json=dict(project_id=project, title="冲突章", expected_version=0,
+                                                       order_index=2))
+    assert created.status_code == 422
+    for position in (2, None, 0):
+        edited = await client.put(f"chapters/{first}", json=dict(expected_version=0, order_index=position))
+        assert edited.status_code == 422
+    assert await db.scalar(select(ReadingJob.id).filter_by(kind="memory")) is None
+    edited = await client.put(f"chapters/{first}", json=dict(expected_version=0, order_index=4))
+    assert edited.status_code == 200 and edited.json()["state_version"] == 1
+
+
+async def test_empty_memory_patch_and_equivalent_clear_are_harmless(client, story, db):
+    _, (first, _, _) = story
+    path = f"chapters/{first}/memory"
+    await save(client, first, 0, "仍有正文。", status="done")
+    assert await reading_jobs.run_once()
+    assert (await client.put(path, json=dict(expected_version=1))).status_code == 422
+    assert (await client.get(path)).json()["summary_short"] == "仍有正文。"
+    assert await db.scalar(select(ChapterMemory.id)) is None
+    assert (await client.put(path, json=dict(expected_version=1, key_events=[{"title": "塔灯"}]))).status_code == 200
+    for version in (2, 3):
+        cleared = await client.put(path, json=dict(expected_version=version, key_events=None))
+        assert cleared.json()["state_version"] == 3 and cleared.json()["key_events"] == []
+    assert await db.scalar(select(func.count()).select_from(ReadingJob).filter_by(kind="memory")) == 3
+    assert await db.scalar(select(func.count()).select_from(StoryRevision).filter_by(operation="manual")) == 1
+
+
+async def test_noop_does_not_materialize_a_baseline_or_change_stamp(client, story, accounts, db):
+    project, ids = story
+    first = ids[0]
+    point = StoryPoint(project_id=project, chapter_id=first)
+    before = await resolve_context(db, accounts[0].id, point)
+    assert (await client.put(f"chapters/{first}", json=dict(expected_version=0))).status_code == 200
+    unchanged = await client.put(f"chapters/reorder/{project}?expected_version=0", json=[
+        dict(id=cid, order_index=i) for i, cid in enumerate(ids, 1)])
+    assert unchanged.status_code == 200
+    assert (await resolve_context(db, accounts[0].id, point)).stamp == before.stamp
+    assert await db.scalar(select(StoryRevision.id)) is None
+    assert await db.scalar(select(ReadingJob.id).filter_by(kind="memory")) is None

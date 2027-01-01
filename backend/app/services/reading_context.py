@@ -252,7 +252,7 @@ ACCEPTED = ("done", "accepted", "completed", "published")
 async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) -> ReadingContext:
     chapters = active_chapters(point.project_id)
     active = chapters.c
-    row = (await db.execute(
+    position = (
         select(ProjectBinding.revision_id, ProjectBinding.state_version, ProjectBinding.canon_cutoff,
                ProjectBinding.divergence_at, CanonLibrary.id.label("library_id"), CanonLibrary.title,
                CanonLibrary.edition, CanonRevision.status, active.content, active.plain_text, active.order_index,
@@ -264,7 +264,8 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
         .where(Project.id == point.project_id, active.id == point.chapter_id,
                Project.owner_id == owner_id, CanonLibrary.owner_id == owner_id,
                CanonRevision.status.in_(("empty", "confirmed")))
-    )).one_or_none()
+    )
+    row = (await db.execute(position)).one_or_none()
     if row is None:
         raise HTTPException(404, "Reading position not found")
     plain = row.plain_text or ""
@@ -279,7 +280,11 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
         source_epoch=await source_epoch(db, owner_id, point.project_id),
     )
     prior = await db.scalars(
-        select(active.plain_text).where(active.order_index < row.order_index, active.status.in_(ACCEPTED))
+        select(active.plain_text).where(
+            active.status.in_(ACCEPTED),
+            (active.order_index < row.order_index)
+            | ((active.order_index == row.order_index) & (active.id < point.chapter_id)),
+        )
         .order_by(active.order_index, active.id)
     )
     texts = [t for t in prior if t] + [plain[:cursor]]
@@ -298,6 +303,12 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
     _knowledge(ctx, facts, subjects, texts)
     _budget(ctx, facts)
     ctx.verified = row.status == "confirmed" and bool(ctx.evidence_ids)
+    # READ COMMITTED can see a different order or source set on each query.
+    # Reject torn reads before any consumer builds a prompt, without holding
+    # a row lock over the caller's model request.
+    if (await source_epoch(db, owner_id, point.project_id) != stamp.source_epoch
+            or (await db.execute(position)).one_or_none() != row):
+        raise HTTPException(409, {"code": "stale_context"})
     return ctx
 
 

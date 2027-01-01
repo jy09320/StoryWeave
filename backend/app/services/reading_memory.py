@@ -148,11 +148,17 @@ async def rebuild(db, job: ReadingJob) -> dict:
         previous = await read.scalar(select(ReadingMemory.chapters).filter_by(project_id=project_id)) or {}
         changed = next((row for row in rows if row.id == target), None)
         if changed:
-            context = await resolve_context(read, job.owner_id, StoryPoint(project_id=project_id, chapter_id=target))
-            if (context.stamp.state_version, context.stamp.source_epoch) != (version, epoch):
-                return {"obsolete": True}
             if len(changed.plain_text.strip()) >= 200:
                 config = await ai_service.resolve_runtime_config(read, None, None, job.owner_id)
+            try:
+                context = await resolve_context(read, job.owner_id, StoryPoint(project_id=project_id, chapter_id=target))
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                return {"obsolete": True}
+            stamp = context.stamp
+            if (stamp.state_version, stamp.source_epoch, stamp.chapter_revision_id) != (version, epoch, changed.revision_id):
+                return {"obsolete": True}
 
     extracted = {}
     if config:
