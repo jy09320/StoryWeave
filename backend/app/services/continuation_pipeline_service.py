@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.project import ChapterMemory, Project, ProjectStoryMemory
 from app.services.aigc_detector import analyze as detect_aigc
-from app.services.ai_service import ai_service
+from app.services.ai_service import ai_service, writer_options
 from app.services.context_retrieval_service import context_retrieval_service
 from app.services.continuation_planner_service import continuation_planner_service
 from app.services.continuity_checker_service import continuity_checker_service
@@ -20,7 +20,9 @@ from app.services.draft_observer_service import observe_and_update
 from app.services.draft_reviser_service import draft_reviser_service
 from app.services.genre_audit_config import detect_genres, get_genre_profile
 from app.services.llm_resilience import PartialResponseError
-from app.services.reading_context import model_facts, reading_prompt
+from app.services.reading_context import (
+    WRITER_SYSTEM_PROMPT as _WRITER_SYSTEM_PROMPT, reading_bundle, reading_prompt, writer_prompt,
+)
 from app.services.post_write_normalizer import normalize as normalize_draft
 from app.services.step_model_router import StepModelRouter
 from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
@@ -33,23 +35,6 @@ from app.services.style_analyzer_service import (
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
-
-_WRITER_SYSTEM_PROMPT = """你是长篇小说续写写作者。请基于给定的续写计划和上下文包生成单个候选正文。
-
-要求：
-1. 优先承接当前章节已写内容
-2. 优先承接自然
-3. 优先保持角色一致性和世界设定一致性
-4. 不要输出解释、提纲或说明
-5. 只输出最终正文
-
-反 AI 痕迹规则：
-- 禁止使用"不禁"、"不由得"、"心中一动"、"暗自思忖"等高频 AI 用词
-- 禁止以"在这个__的世界里"、"不禁__了起来"等模板句式开头
-- 连续段落不得以相同句式开头
-- 对话标签（"他说道"、"她回应道"）不得连续重复
-- 每段首句句式应有变化，避免"主语+动词"的单一模式
-- 情感描写避免过度使用"竟然"、"居然"等惊讶词"""
 
 
 class ContinuationPipelineService:
@@ -586,14 +571,7 @@ class ContinuationPipelineService:
         plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if reading := loaded_context.get("reading"):
-            return {
-                "reading_prompt": request["reading_prompt"],
-                "reading_fact_ids": [fid for f in model_facts(reading) for fid in f.fact_ids],
-                "current_chapter_tail": reading.tail,
-                "preferred_continuation_anchor": reading.tail[-180:],
-                "token_budget_report": {"estimated_tokens": len(request["reading_prompt"])},
-                "metadata": retrieval["metadata"],
-            }
+            return {**reading_bundle(reading), "metadata": retrieval["metadata"]}
         project: Project = loaded_context["project"]
         chapter = loaded_context.get("chapter")
         previous_chapter = loaded_context.get("previous_chapter")
@@ -693,33 +671,13 @@ class ContinuationPipelineService:
         chunks: list[str] = []
         chapter_completion_requested = bool((plan.get("metadata") or {}).get("chapter_completion_requested"))
 
-        # Resolve writer model config from router if available
-        router = request.get("router")
-        if router:
-            writer_config = router.resolve("writer")
-            writer_provider = writer_config.provider or request.get("model_provider")
-            writer_model = writer_config.model_id or request.get("model_id")
-            writer_temp = writer_config.temperature if writer_config.temperature is not None else float(request.get("temperature") or 0.8)
-            writer_max_tok = writer_config.max_tokens or int(request.get("max_tokens") or 2000)
-        else:
-            writer_provider = request.get("model_provider")
-            writer_model = request.get("model_id")
-            writer_temp = float(request.get("temperature") or 0.8)
-            writer_max_tok = int(request.get("max_tokens") or 2000)
-
-        effective_max_tokens = writer_max_tok
-        if chapter_completion_requested and effective_max_tokens < 4000:
-            effective_max_tokens = 4000
+        options = writer_options(request, chapter_completion_requested)
         try:
             async for chunk in ai_service.generate_plain_text_stream(
                 db,
                 text=writer_prompt,
                 instruction=_WRITER_SYSTEM_PROMPT,
-                model_provider=writer_provider,
-                model_id=writer_model,
-                temperature=writer_temp,
-                max_tokens=effective_max_tokens,
-                owner_id=request.get("owner_id"),
+                **options,
             ):
                 chunks.append(chunk)
                 if progress_callback is not None:
@@ -736,8 +694,8 @@ class ContinuationPipelineService:
         content = normalize_draft("".join(chunks))
         return {
             "content": content,
-            "model_provider": writer_provider or "",
-            "model_id": writer_model or "",
+            "model_provider": options["model_provider"] or "",
+            "model_id": options["model_id"] or "",
             "generation_notes": [
                 "anchor:current_chapter_tail"
                 if context_bundle.get("current_chapter_tail")
@@ -769,10 +727,7 @@ class ContinuationPipelineService:
         context_bundle: dict[str, Any],
     ) -> str:
         if reading := context_bundle.get("reading_prompt"):
-            return "\n".join([
-                "紧接正文承接点写作。计划仅作建议，出现冲突时以阅读依据为准。只输出新增正文。",
-                user_instruction, reading, "续写计划", str(plan),
-            ])
+            return writer_prompt(reading, user_instruction, plan)
         parts: list[str] = []
         preferred_anchor = context_bundle.get("preferred_continuation_anchor") or user_text
         anchor_focus = context_bundle.get("current_tail_focus") or context_bundle.get("previous_tail_focus") or preferred_anchor

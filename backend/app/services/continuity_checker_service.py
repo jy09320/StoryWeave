@@ -45,6 +45,10 @@ JSON 结构固定为：
 4. 优先检查高价值冲突，不要泛泛而谈"""
 
 
+CONFLICT_FIELDS = ("timeline_conflicts", "character_conflicts", "world_rule_conflicts",
+                   "knowledge_boundary_conflicts", "open_loop_misalignment")
+
+
 class ContinuityCheckerService:
     async def check(
         self,
@@ -75,30 +79,7 @@ class ContinuityCheckerService:
             draft_content=draft_content,
         )
         try:
-            # Resolve checker model config from router if available
-            router = request.get("router")
-            if router:
-                checker_config = router.resolve("checker")
-                provider = checker_config.provider or request.get("model_provider")
-                model = checker_config.model_id or request.get("model_id")
-                temp = checker_config.temperature if checker_config.temperature is not None else 0.1
-                max_tok = checker_config.max_tokens or 600
-            else:
-                provider = request.get("model_provider")
-                model = request.get("model_id")
-                temp = 0.1
-                max_tok = 600
-
-            raw = await ai_service.generate_plain_text(
-                db,
-                text=prompt,
-                instruction=_CHECKER_SYSTEM_PROMPT,
-                model_provider=provider,
-                model_id=model,
-                temperature=temp,
-                max_tokens=max_tok,
-                owner_id=request.get("owner_id"),
-            )
+            raw = await self.check_prompt(db, request, prompt)
         except Exception as exc:
             logger.warning("Continuity checker failed, using rule-based report only: %s", exc)
             base_report["check_status"] = "skipped"
@@ -106,26 +87,39 @@ class ContinuityCheckerService:
             return base_report
 
         try:
-            payload = self._extract_json_payload(raw)
-        except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            logger.warning(
-                "Continuity checker returned invalid JSON, using rule-based report only: %s raw=%r",
-                exc,
-                (raw or "")[:400],
-            )
+            normalized, _ = self.parse_report(raw, context_bundle)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            logger.warning("Continuity checker returned invalid JSON, using rule-based report only")
             base_report["check_status"] = "skipped"
             base_report["overall_score"] = self._compute_score(base_report)
             return base_report
+        return self._merge_reports(base_report=base_report, llm_report=normalized)
 
+    async def check_prompt(self, db, request, prompt, **options):
+        router = request.get("router")
+        config = router.resolve("checker") if router else None
+        return await ai_service.generate_plain_text(
+            db, text=prompt, instruction=_CHECKER_SYSTEM_PROMPT,
+            model_provider=(config and config.provider) or request.get("model_provider"),
+            model_id=(config and config.model_id) or request.get("model_id"),
+            temperature=config.temperature if config and config.temperature is not None else 0.1,
+            max_tokens=(config and config.max_tokens) or 600,
+            owner_id=request.get("owner_id"), **options,
+        )
+
+    def parse_report(self, raw, context_bundle):
+        payload = self._extract_json_payload(raw)
         normalized = self._normalize_report(payload)
+        complete = True
         if "reading_fact_ids" in context_bundle:
             cited = set(context_bundle["reading_fact_ids"])
-            for key in ("character_conflicts", "knowledge_boundary_conflicts", "world_rule_conflicts",
-                        "timeline_conflicts", "open_loop_misalignment"):
+            for key in CONFLICT_FIELDS:
                 normalized[key] = [issue for issue in normalized[key] if issue["evidence"] in cited]
+                if not isinstance(payload.get(key), list) or len(normalized[key]) != len(payload[key]):
+                    complete = False
             # A discarded guess cannot affect severity or trigger a rewrite.
             normalized.update(summary="", severity="low")
-        return self._merge_reports(base_report=base_report, llm_report=normalized)
+        return normalized, complete
 
     def _build_rule_based_report(
         self,
@@ -354,6 +348,7 @@ class ContinuityCheckerService:
         plan: dict[str, Any],
         context_bundle: dict[str, Any],
         draft_content: str,
+        limit: int | None = 1800,
     ) -> str:
         compact_plan = {
             "scene_continuation_point": plan.get("scene_continuation_point"),
@@ -378,7 +373,7 @@ class ContinuityCheckerService:
             "核心上下文：",
             json.dumps(compact_context, ensure_ascii=False),
             "候选正文：",
-            clip_text(draft_content, limit=1800) or "",
+            (clip_text(draft_content, limit=limit) or "") if limit else draft_content,
         ]
         if reading := context_bundle.get("reading_prompt"):
             parts.extend([reading, "每项冲突的 evidence 仅填写对应依据的 id。无对应依据时不判冲突。"])
@@ -401,13 +396,7 @@ class ContinuityCheckerService:
 
     def _merge_reports(self, *, base_report: dict[str, Any], llm_report: dict[str, Any]) -> dict[str, Any]:
         merged = dict(base_report)
-        for key in (
-            "timeline_conflicts",
-            "character_conflicts",
-            "world_rule_conflicts",
-            "knowledge_boundary_conflicts",
-            "open_loop_misalignment",
-        ):
+        for key in CONFLICT_FIELDS:
             merged[key] = [*base_report.get(key, []), *llm_report.get(key, [])]
         # style_violations and ai_tell_issues come only from rule-based checks
         merged["style_violations"] = base_report.get("style_violations", [])
@@ -993,13 +982,7 @@ class ContinuityCheckerService:
         """Compute a 0-100 quality score from issue counts and severity."""
         score = 100
         # Deduct per issue category
-        for key in (
-            "timeline_conflicts",
-            "character_conflicts",
-            "world_rule_conflicts",
-            "knowledge_boundary_conflicts",
-            "open_loop_misalignment",
-        ):
+        for key in CONFLICT_FIELDS:
             for item in report.get(key, []):
                 if not isinstance(item, dict):
                     continue

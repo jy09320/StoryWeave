@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 import logging
 import re
 from typing import Any
@@ -25,6 +26,20 @@ from app.services.runtime_ai_config import runtime_ai_config_service
 from app.services.text_utils import clip_text, safe_text, select_effective_story_memory
 
 logger = logging.getLogger(__name__)
+
+
+def writer_options(request: dict, chapter_completion_requested: bool = False) -> dict:
+    router = request.get("router")
+    config = router.resolve("writer") if router else None
+    tokens = (config and config.max_tokens) or int(request.get("max_tokens") or 2000)
+    return dict(
+        model_provider=(config and config.provider) or request.get("model_provider"),
+        model_id=(config and config.model_id) or request.get("model_id"),
+        temperature=(config.temperature if config and config.temperature is not None
+                     else float(request.get("temperature") or 0.8)),
+        max_tokens=max(tokens, 4000) if chapter_completion_requested else tokens,
+        owner_id=request.get("owner_id"),
+    )
 
 
 class AIService:
@@ -787,7 +802,7 @@ class AIService:
 
     async def generate_plain_text_stream(
         self,
-        db: AsyncSession,
+        db: AsyncSession | None,
         *,
         text: str,
         instruction: str,
@@ -796,8 +811,10 @@ class AIService:
         temperature: float,
         max_tokens: int,
         owner_id: str | None = None,
+        runtime_config: dict | None = None,
+        retry: bool = True,
     ):
-        runtime_config = await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
+        runtime_config = runtime_config or await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
         provider = str(runtime_config["provider"])
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
@@ -814,69 +831,24 @@ class AIService:
         provider_id = self._resolve_provider_id(service, provider)
         messages = self._build_messages(instruction, text)
 
-        async def _raw_stream():
+        options = dict(api_key=api_key, base_url=base_url, model=resolved_model_id,
+                       messages=messages, temperature=temperature, max_tokens=max_tokens)
+        if not retry:
+            # A consumer committing incremental output must never replay a
+            # partial stream or log an exception containing provider content.
             from app.services.llm_providers import get_provider
-            p = get_provider(provider_id)
-            streamed_any = False
-            try:
-                async for chunk in p.generate_stream(
-                    api_key=api_key,
-                    base_url=base_url,
-                    model=resolved_model_id,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                ):
-                    streamed_any = True
+            async with aclosing(get_provider(provider_id).generate_stream(**options)) as stream:
+                async for chunk in stream:
                     yield chunk
-            except PartialResponseError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Stream failed, fallback to non-stream: provider=%s model=%s error=%s",
-                    provider_id, resolved_model_id, exc,
-                )
-                fallback_text = await with_transient_retry(
-                    lambda: p.generate_text(
-                        api_key=api_key,
-                        base_url=base_url,
-                        model=resolved_model_id,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    ),
-                    label=f"{provider_id}-fallback",
-                )
-                if fallback_text:
-                    yield fallback_text
-                return
+            return
 
-            if not streamed_any:
-                logger.warning(
-                    "Stream returned no chunks, fallback to non-stream: provider=%s model=%s",
-                    provider_id, resolved_model_id,
-                )
-                fallback_text = await with_transient_retry(
-                    lambda: p.generate_text(
-                        api_key=api_key,
-                        base_url=base_url,
-                        model=resolved_model_id,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    ),
-                    label=f"{provider_id}-empty-fallback",
-                )
-                if fallback_text:
-                    yield fallback_text
-
-        # Wrap with stream monitor and partial response salvage
-        async for chunk in stream_with_salvage(_raw_stream(), label=f"stream-{provider_id}"):
+        stream = self._stream_with_fallback(provider_id=provider_id, **options)
+        async for chunk in stream_with_salvage(stream, label=f"stream-{provider_id}"):
             yield chunk
 
     async def generate_plain_text(
         self,
-        db: AsyncSession,
+        db: AsyncSession | None,
         *,
         text: str,
         instruction: str,
@@ -885,8 +857,10 @@ class AIService:
         temperature: float,
         max_tokens: int,
         owner_id: str | None = None,
+        runtime_config: dict | None = None,
+        retry: bool = True,
     ) -> str:
-        runtime_config = await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
+        runtime_config = runtime_config or await self.resolve_runtime_config(db, model_provider, model_id, owner_id)
         provider = str(runtime_config["provider"])
         resolved_model_id = str(runtime_config["model_id"])
         api_key = runtime_config["api_key"]
@@ -920,7 +894,7 @@ class AIService:
                     exc, provider=service, model=resolved_model_id, base_url=str(base_url),
                 )) from exc
 
-        return await with_transient_retry(_call, label=f"plain-{provider_id}")
+        return await with_transient_retry(_call, label=f"plain-{provider_id}") if retry else await _call()
 
     async def generate_runtime_probe_text(
         self,

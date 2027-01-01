@@ -1,0 +1,83 @@
+"""Private reading candidates. Subscriptions never drive generation."""
+
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user
+from app.core.config import settings
+from app.core.database import async_session, get_db
+from app.models import User
+from app.schemas.reading import RunView, StartRun
+from app.services import reader_stream
+
+_PRIVATE = {"Cache-Control": "private, no-store"}
+
+
+def _private(response: Response):
+    response.headers.update(_PRIVATE)
+
+
+router = APIRouter(dependencies=[Depends(_private)])
+
+
+@router.get("/capabilities")
+async def capabilities():
+    return {"enabled": settings.OUKI_READER_ENABLED}
+
+
+@router.post("/runs")
+async def start(
+    data: StartRun, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    run_id = await reader_stream.start_run(db, user.id, data)
+    await db.commit()
+    return {"run_id": run_id}
+
+
+@router.get("/runs/{run_id}")
+async def result(
+    run_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> RunView:
+    return await reader_stream.read_run(db, user.id, run_id)
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel(
+    run_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    status = await reader_stream.cancel_run(db, user.id, run_id)
+    await db.commit()
+    return {"status": status}
+
+
+async def _events(owner_id: str, run_id: str, after: int):
+    while True:
+        try:
+            async with async_session() as db:
+                view = await reader_stream.read_run(db, owner_id, run_id, after=after, limit=1)
+        except HTTPException:
+            # Access changed after SSE headers were sent. Close without disclosure.
+            return
+        if view.events:
+            event = view.events[0]
+            after = event.seq
+            yield f"id: {after}\nevent: {event.kind}\ndata: {event.model_dump_json()}\n\n"
+        elif view.status in reader_stream.TERMINAL:
+            return
+        else:
+            await asyncio.sleep(0.3)
+
+
+@router.get("/runs/{run_id}/events")
+async def subscribe(
+    run_id: str, after: int = Query(default=0, ge=0), db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    owner_id = user.id
+    await reader_stream.owned_run(db, owner_id, run_id)
+    await db.close()
+    return StreamingResponse(_events(owner_id, run_id, after), media_type="text/event-stream",
+                             headers={**_PRIVATE, "X-Accel-Buffering": "no"})

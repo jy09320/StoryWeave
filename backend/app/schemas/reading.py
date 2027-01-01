@@ -1,5 +1,7 @@
 """Reading positions use Unicode code point offsets into saved plain text."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.project import AIGenerateRequest
@@ -25,6 +27,30 @@ class ContextStamp(BaseModel):
     state_version: int
     chapter_revision_id: str
     instruction_ids: tuple[str, ...] = ()
+
+
+class StartRun(StoryPoint):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+class ReaderEvent(BaseModel):
+    seq: int
+    kind: Literal["progress", "segment", "unverified", "blocked", "done", "cancelled"]
+    text: str | None = None
+    evidence_ids: list[str] = Field(default_factory=list)
+    review_status: Literal["pending", "checked", "unverified", "blocked", "cancelled"] = "pending"
+    reason: Literal["conflict", "interrupted"] | None = None
+
+
+class RunView(BaseModel):
+    run_id: str
+    status: str
+    project_id: str
+    chapter_id: str
+    stamp: ContextStamp
+    last_seq: int
+    events: list[ReaderEvent]
 
 
 class ReadingFact(BaseModel):

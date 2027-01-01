@@ -212,6 +212,8 @@ def _build_revision_prompt(
         "候选正文：",
         draft_content,
     ])
+    if context_bundle.get("reading_prompt"):
+        parts.append(context_bundle["reading_prompt"])
     return "\n".join(parts)
 
 
@@ -240,6 +242,24 @@ def _build_anti_detect_prompt(
         f"需要重点关注的问题：\n{issue_list}\n\n"
         f"原文：\n{draft_content}"
     )
+
+
+def clean_revision(revised: str) -> str:
+    # Clean up the revised content
+    revised = revised.strip()
+    for prefix in ("以下是修订后的正文：", "修订后：", "修订后的正文：", "Here is the revised"):
+        if revised.startswith(prefix):
+            revised = revised[len(prefix):].strip()
+    return revised
+
+
+async def spot_fix(text: str, issues: list[dict], bundle: dict, runtime_config: dict) -> str:
+    prompt = _build_revision_prompt(text, issues, "spot-fix", bundle)
+    revised = await ai_service.generate_plain_text(
+        None, text=prompt, instruction=_REVISER_SYSTEM_PROMPT, model_provider=None, model_id=None,
+        temperature=0.3, max_tokens=max(len(text) * 2, 4000), runtime_config=runtime_config, retry=False,
+    )
+    return clean_revision(revised)
 
 
 class DraftReviserService:
@@ -299,7 +319,7 @@ class DraftReviserService:
             system_prompt = _REVISER_SYSTEM_PROMPT
             default_temperature = 0.3  # Lower temp for precise edits
 
-        if context_bundle.get("reading_prompt"):
+        if effective_mode == "anti-detect" and context_bundle.get("reading_prompt"):
             prompt += "\n" + context_bundle["reading_prompt"]
 
         # Resolve reviser model config from router if available
@@ -350,11 +370,7 @@ class DraftReviserService:
                 "revised_score": None,
             }
 
-        # Clean up the revised content
-        revised = revised.strip()
-        for prefix in ("以下是修订后的正文：", "修订后：", "修订后的正文：", "Here is the revised"):
-            if revised.startswith(prefix):
-                revised = revised[len(prefix):].strip()
+        revised = clean_revision(revised)
 
         fixed_descriptions = [
             str(issue.get("issue") or issue.get("category") or "")

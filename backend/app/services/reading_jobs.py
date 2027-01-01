@@ -16,14 +16,17 @@ from app.models import ReadingJob
 
 Handler = Callable[[AsyncSession, ReadingJob], Awaitable[dict]]
 _handlers: dict[str, tuple[Handler, float]] = {}
+_on_failure: dict[str, Callable[[AsyncSession, ReadingJob], Awaitable[None]]] = {}
 MAX_ATTEMPTS = 3
 logger = logging.getLogger(__name__)
 
 
-def register(kind: str, *, timeout: float = 30):
+def register(kind: str, *, timeout: float = 30, on_failure=None):
     """A handler stages its writes in db. The worker owns commit and rollback."""
     def decorator(handler: Handler) -> Handler:
         _handlers[kind] = (handler, timeout)
+        if on_failure:
+            _on_failure[kind] = on_failure
         return handler
     return decorator
 
@@ -55,6 +58,8 @@ async def claim() -> ReadingJob | None:
             return None
         if job.attempts >= MAX_ATTEMPTS:
             job.status, job.error = "failed", "lease_expired"
+            if job.kind in _on_failure:
+                await _on_failure[job.kind](db, job)
             return None
         job.status, job.error = "running", None
         job.attempts += 1
@@ -62,15 +67,20 @@ async def claim() -> ReadingJob | None:
         return job
 
 
+def active_attempt(job: ReadingJob):
+    """Fence both the final commit and any independently committed progress."""
+    return (
+        ReadingJob.id == job.id, ReadingJob.attempts == job.attempts,
+        ReadingJob.status == "running", ReadingJob.lease_until > func.clock_timestamp(),
+    )
+
+
 async def run_once() -> bool:
     job = await claim()
     if not job:
         return False
     handler, timeout = _handlers[job.kind]
-    finish = update(ReadingJob).where(
-        ReadingJob.id == job.id, ReadingJob.attempts == job.attempts,
-        ReadingJob.status == "running", ReadingJob.lease_until > func.clock_timestamp(),
-    ).returning(ReadingJob.id)
+    finish = update(ReadingJob).where(*active_attempt(job)).returning(ReadingJob.id)
     async with async_session() as db:
         try:
             async with asyncio.timeout(timeout):
@@ -89,8 +99,12 @@ async def run_once() -> bool:
             error = "unavailable"
         await db.rollback()
         retry = job.attempts < MAX_ATTEMPTS and error != "invalid_input"
-        await db.execute(finish.values(status="queued" if retry else "failed", error=error,
-                                       lease_until=func.now() + timedelta(seconds=2 ** (job.attempts - 1))))
+        updated = await db.scalar(finish.values(
+            status="queued" if retry else "failed", error=error,
+            lease_until=func.now() + timedelta(seconds=2 ** (job.attempts - 1)),
+        ))
+        if updated and not retry and job.kind in _on_failure:
+            await _on_failure[job.kind](db, job)
         await db.commit()
         return True
 

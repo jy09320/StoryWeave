@@ -330,3 +330,39 @@ def reading_prompt(ctx: ReadingContext) -> str:
         "未知内容不得擅自揭示。未来安排尚未发生，按顺序铺垫。无依据时保持未核实，不判角色失真。\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
+
+
+WRITER_SYSTEM_PROMPT = """你是长篇小说续写写作者。请基于给定的续写计划和上下文包生成单个候选正文。
+
+要求：
+1. 优先承接当前章节已写内容
+2. 优先承接自然
+3. 优先保持角色一致性和世界设定一致性
+4. 不要输出解释、提纲或说明
+5. 只输出最终正文
+
+反 AI 痕迹规则：
+- 禁止使用"不禁"、"不由得"、"心中一动"、"暗自思忖"等高频 AI 用词
+- 禁止以"在这个__的世界里"、"不禁__了起来"等模板句式开头
+- 连续段落不得以相同句式开头
+- 对话标签（"他说道"、"她回应道"）不得连续重复
+- 每段首句句式应有变化，避免"主语+动词"的单一模式
+- 情感描写避免过度使用"竟然"、"居然"等惊讶词"""
+
+
+def writer_prompt(reading: str, user_instruction: str, plan: dict) -> str:
+    return "\n".join([
+        "紧接正文承接点写作。计划仅作建议，出现冲突时以阅读依据为准。只输出新增正文。",
+        user_instruction, reading, "续写计划", str(plan),
+    ])
+
+
+def reading_bundle(ctx: ReadingContext) -> dict:
+    prompt = reading_prompt(ctx)
+    return {
+        "reading_prompt": prompt,
+        "reading_fact_ids": [fid for f in model_facts(ctx) for fid in f.fact_ids],
+        "current_chapter_tail": ctx.tail,
+        "preferred_continuation_anchor": ctx.tail[-180:],
+        "token_budget_report": {"estimated_tokens": len(prompt)},
+    }

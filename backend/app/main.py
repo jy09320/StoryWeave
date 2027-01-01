@@ -5,7 +5,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import ai, auth, canon, chapters, character_chat, characters, project_asset_ai, project_settings, projects, runtime_settings, story_graph
+from app.api.routes import (
+    ai, auth, canon, chapters, character_chat, characters, project_asset_ai, project_settings, projects,
+    reading, runtime_settings, story_graph,
+)
 from app.core.config import settings
 from app.core.error_handlers import register_exception_handlers
 from app.core.init_db import init_db
@@ -33,6 +36,7 @@ register_exception_handlers(app)
 
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(canon.router, prefix="/api/canon", tags=["canon"])
+app.include_router(reading.router, prefix="/api/reading", tags=["reading"])
 app.include_router(story_graph.router, prefix="/api/projects", tags=["story-graph"])
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(project_settings.router, prefix="/api/projects", tags=["project-settings"])

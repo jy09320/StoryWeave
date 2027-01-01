@@ -1,0 +1,294 @@
+"""Checked candidate generation. Only complete, reviewed paragraphs cross the event boundary."""
+
+import asyncio
+import re
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import async_session
+from app.models import Project, ReadingJob, User
+from app.models.reading import ReadingEvent, ReadingRun
+from app.schemas.reading import ReaderEvent, ReadingContext, RunView, StartRun, StoryPoint
+from app.services import reading_jobs
+from app.services.ai_service import ai_service, writer_options
+from app.services.canon_ingest import _library
+from app.services.canon_refresh import _epoch
+from app.services.continuity_checker_service import CONFLICT_FIELDS, continuity_checker_service as checker
+from app.services.draft_reviser_service import spot_fix
+from app.services.reading_context import (
+    WRITER_SYSTEM_PROMPT, model_facts, reading_bundle, reading_prompt, resolve_context, writer_prompt,
+)
+
+TERMINAL = {"blocked", "done", "cancelled"}
+CHECK_TIMEOUT = 10
+_FATES = {"幸存": "幸存", "活下来": "幸存", "遇难": "遇难", "死去": "遇难", "失踪": "失踪"}
+
+
+async def _paragraphs(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    tail = ""
+    async for chunk in stream:
+        *complete, tail = re.split(r"[\r\n]", tail + chunk)
+        for line in complete:
+            if line.strip():
+                yield line.strip()
+    # Only normal exhaustion is a valid final paragraph boundary.
+    if tail.strip():
+        yield tail.strip()
+
+
+def _boundary_issue(text: str, ctx: ReadingContext) -> str | None:
+    """Use effective facts only. An overridden canon fate cannot contradict a locked wish."""
+    for goal in ctx.constraints:
+        # A pending "investigate who X is" is a boundary, not a revelation.
+        for name in re.findall(r"(?:查清|查出|弄清|调查)谁是([\w·]{1,26})", goal):
+            if re.search(re.escape(name) + r"(?:就是|正是|的?(?:真实身份|真名)是)[\w·]+", text):
+                return "尚在调查的身份被直接揭示"
+    for fact in ctx.facts:
+        if fact.field != "fate":
+            continue
+        name = re.escape(fact.name)
+        for match in re.finditer(name + r"(?:已(?:经)?|依然|仍然|竟然|果然|真的)?(幸存|活下来|遇难|死去|失踪)", text):
+            prefix = re.split(r"[。！？\n]", text[:match.start()])[-1]
+            if re.search(r"(?:以为|误以为|相信|猜测|如果|假如|难道|否认|并非)[，：“ ]*$", prefix):
+                continue
+            if _FATES[match[1]] != fact.value:
+                return "人物命运与本篇有效设定冲突"
+            if ctx.point.pov_id and ctx.point.pov_id not in fact.knowers:
+                return "当前视角尚不知道这一事实"
+            for actor in ctx.facts:
+                if actor.subject_id in fact.knowers or actor.field != "initial_belief":
+                    continue
+                if re.search(re.escape(actor.name) + r".{0,12}(?:早已知道|知道|确认|说|道)[，：“ ]*$", prefix):
+                    return "角色尚未获知这一事实"
+    return None
+
+
+async def _review(text: str, ctx: ReadingContext, bundle: dict, runtime: dict | None, guard):
+    if issue := _boundary_issue(text, ctx):
+        return [{"issue": issue}], False
+    # Legacy stylistic or weak-anchor warnings alone cannot block a paragraph.
+    rules = checker._build_rule_based_report(plan={}, context_bundle=bundle, draft_content=text)
+    if runtime is None or not bundle["reading_fact_ids"]:
+        return [], False
+    prompt = checker._build_checker_prompt(
+        request={}, plan={}, context_bundle=bundle, draft_content=text, limit=None,
+    )
+    if guard:
+        await guard()
+    try:
+        async with asyncio.timeout(CHECK_TIMEOUT):
+            raw = await checker.check_prompt(None, {}, prompt, runtime_config=runtime, retry=False)
+        report, complete = checker.parse_report(raw, bundle)
+    except Exception:
+        # A provider exception or malformed response may itself contain the candidate.
+        return [], False
+    issues = [issue for field in CONFLICT_FIELDS for issue in report[field]]
+    return issues, complete and rules["severity"] not in {"high", "critical"}
+
+
+async def _check_paragraph(seq, text, ctx, bundle, runtime, guard):
+    issues, complete = await _review(text, ctx, bundle, runtime, guard)
+    if issues:
+        if guard:
+            await guard()
+        try:
+            async with asyncio.timeout(CHECK_TIMEOUT):
+                fixed = await spot_fix(text, issues, bundle, runtime) if runtime else ""
+            if fixed and fixed != text and len(fixed.splitlines()) == 1:
+                issues, complete = await _review(fixed, ctx, bundle, runtime, guard)
+                text = fixed
+        except Exception:
+            complete = False
+        if issues or not complete:
+            return ReaderEvent(seq=seq, kind="blocked", review_status="blocked", reason="conflict")
+    evidence = [eid for fact in model_facts(ctx) for eid in fact.evidence_ids]
+    if not complete or not ctx.verified or not evidence:
+        return ReaderEvent(seq=seq, kind="unverified", text=text, review_status="unverified")
+    return ReaderEvent(seq=seq, kind="segment", text=text, evidence_ids=evidence, review_status="checked")
+
+
+def _interrupted(seq: int) -> ReaderEvent:
+    return ReaderEvent(seq=seq, kind="blocked", review_status="blocked", reason="interrupted")
+
+
+async def checked_segments(
+    stream: AsyncIterator[str], context: ReadingContext, *, runtime_config: dict | None = None, guard=None,
+) -> AsyncIterator[ReaderEvent]:
+    """With no model configured, only local checks are possible. Never imply verification."""
+    bundle = reading_bundle(context)
+    seq = 1
+    yield ReaderEvent(seq=seq, kind="progress")
+    unverified = False
+    try:
+        async for text in _paragraphs(stream):
+            event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, guard)
+            seq = event.seq
+            yield event
+            if event.kind == "blocked":
+                return
+            unverified |= event.kind == "unverified"
+    except Exception:
+        yield _interrupted(seq + 1)
+        return
+    if seq == 1:
+        yield _interrupted(seq + 1)
+    else:
+        yield ReaderEvent(seq=seq + 1, kind="done", review_status="unverified" if unverified else "checked")
+
+
+async def _validate_source(db, run, *, lock=False):
+    # Validate the original pin even after a switch. T8 checks the current
+    # stamp before adoption. Readers may still compare non-revoked history.
+    stamp = run.snapshot["stamp"]
+    library = await _library(db, run.owner_id, stamp["revision_id"], lock=lock)
+    epoch = await _epoch(db, run.owner_id, run.project_id, library.id, stamp["revision_id"])
+    if epoch != stamp["source_epoch"]:
+        raise HTTPException(409, {"code": "stale_context", "changes": ["source_epoch"]})
+
+
+async def owned_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
+    query = (select(ReadingRun).join(Project, Project.id == ReadingRun.project_id)
+             .join(User, User.id == ReadingRun.owner_id)
+             .where(ReadingRun.id == run_id, ReadingRun.owner_id == owner_id,
+                    Project.owner_id == owner_id, User.is_active))
+    run = await db.scalar(query.with_for_update(of=ReadingRun) if lock else query)
+    if not run:
+        raise HTTPException(404, "Run not found")
+    await _validate_source(db, run, lock=lock)
+    return run
+
+
+async def start_run(db: AsyncSession, owner_id: str, request: StartRun) -> str:
+    if not settings.OUKI_READER_ENABLED:
+        raise HTTPException(403, "Reader disabled")
+    payload = request.model_dump(exclude={"request_id"})
+    run_id = await reading_jobs.enqueue(db, "reader", owner_id, request.request_id, payload)
+    if await db.get(ReadingRun, run_id):
+        await owned_run(db, owner_id, run_id)
+        return run_id
+    ctx = await resolve_context(db, owner_id, StoryPoint(**payload))
+    db.add(ReadingRun(id=run_id, owner_id=owner_id, project_id=request.project_id,
+                      chapter_id=request.chapter_id, snapshot=ctx.model_dump(mode="json")))
+    await db.flush()
+    return run_id
+
+
+async def read_run(db: AsyncSession, owner_id: str, run_id: str, *, after=0, limit=None) -> RunView:
+    run = await owned_run(db, owner_id, run_id)
+    query = (select(ReadingEvent.payload).where(
+        ReadingEvent.run_id == run_id, ReadingEvent.seq > after, ReadingEvent.seq <= run.last_seq,
+    ).order_by(ReadingEvent.seq).limit(limit))
+    events = (await db.scalars(query)).all()
+    return RunView(run_id=run_id, status=run.status, project_id=run.project_id, chapter_id=run.chapter_id,
+                   stamp=run.snapshot["stamp"], last_seq=run.last_seq, events=events)
+
+
+def _append(db, run, event):
+    if run.status in TERMINAL or run.last_seq + 1 != event.seq:
+        raise HTTPException(409, "Run has advanced")
+    run.last_seq = event.seq
+    run.status = event.kind if event.kind in TERMINAL else "running"
+    db.add(ReadingEvent(run_id=run.id, seq=event.seq, payload=event.model_dump(mode="json")))
+
+
+async def cancel_run(db: AsyncSession, owner_id: str, run_id: str) -> str:
+    job = await db.scalar(select(ReadingJob).filter_by(id=run_id, owner_id=owner_id, kind="reader").with_for_update())
+    if not job:
+        raise HTTPException(404, "Run not found")
+    run = await owned_run(db, owner_id, run_id, lock=True)
+    if run.status not in TERMINAL:
+        job.status = "cancelled"
+        _append(db, run, ReaderEvent(seq=run.last_seq + 1, kind="cancelled", review_status="cancelled"))
+    return run.status
+
+
+async def _publish(job, event):
+    # All publishers and cancellation acquire the job before the candidate.
+    # Check the database clock again after any waits for the run/library.
+    async with async_session.begin() as db:
+        active = select(ReadingJob.id).where(*reading_jobs.active_attempt(job))
+        if not await db.scalar(active.with_for_update()):
+            return False
+        run = await owned_run(db, job.owner_id, job.id, lock=True)
+        if not await db.scalar(active):
+            return False
+        _append(db, run, event)
+        return True
+
+
+async def _produce(job, context, config):
+    async def guard():
+        await _check_attempt(job)
+
+    stream = ai_service.generate_plain_text_stream(
+        None, text=writer_prompt(reading_prompt(context), "每段独占一行。", {}),
+        instruction=WRITER_SYSTEM_PROMPT, runtime_config=config, retry=False,
+        **writer_options({"owner_id": job.owner_id}),
+    )
+    checked = checked_segments(stream, context, runtime_config=config, guard=guard)
+    async with aclosing(stream), aclosing(checked) as events:
+        async for event in events:
+            if not await _publish(job, event):
+                return
+
+
+async def _check_attempt(job):
+    async with async_session() as read:
+        if not await read.scalar(select(ReadingJob.id).where(*reading_jobs.active_attempt(job))):
+            raise HTTPException(409, "Inactive attempt")
+        await owned_run(read, job.owner_id, job.id)
+
+
+async def _failed(db, job):
+    """Called only with the failed queue row locked, including on lease exhaustion."""
+    run = await db.scalar(select(ReadingRun).filter_by(id=job.id, owner_id=job.owner_id).with_for_update())
+    if run and run.status not in TERMINAL:
+        _append(db, run, _interrupted(run.last_seq + 1))
+
+
+@reading_jobs.register("reader", timeout=185, on_failure=_failed)
+async def generate_run(db: AsyncSession, job: ReadingJob) -> dict:
+    async with async_session() as read:
+        run = await owned_run(read, job.owner_id, job.id)
+        if run.status in TERMINAL:
+            return {}
+        context = ReadingContext.model_validate(run.snapshot)
+    if not settings.OUKI_READER_ENABLED:
+        await _publish(job, ReaderEvent(seq=run.last_seq + 1, kind="cancelled", review_status="cancelled"))
+        return {}
+    if run.last_seq:
+        # Never splice a new generation onto a committed prefix after a crash.
+        await _publish(job, _interrupted(run.last_seq + 1))
+        return {}
+
+    try:
+        async with async_session() as read:
+            config = await ai_service.resolve_runtime_config(read, None, None, job.owner_id)
+    except Exception:
+        await _publish(job, _interrupted(1))
+        return {}
+    task = asyncio.create_task(_produce(job, context, config))
+    try:
+        async with asyncio.timeout(180):
+            while not task.done():
+                # Cross-process cancellation also interrupts a stalled upstream read.
+                await asyncio.wait({task}, timeout=0.4)
+                if not task.done():
+                    await _check_attempt(job)
+            await task
+    except TimeoutError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        async with async_session() as read:
+            run = await owned_run(read, job.owner_id, job.id)
+        if run.status not in TERMINAL:
+            await _publish(job, _interrupted(run.last_seq + 1))
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    return {}
