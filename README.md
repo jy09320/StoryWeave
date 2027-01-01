@@ -1,12 +1,12 @@
 # Ouki（偶记）
 
-AI 辅助长篇小说写作平台 — 从角色设定到章节续写的完整创作闭环
+开源同人写作工具，支持个人自部署和自带模型 Key（BYOK）。
 
-[2.0 同人阅读与创作计划](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md) · [Docker 部署与旧版升级](DOCKER.md) · [English](README.en.md)
+[2.0 同人阅读与创作计划](PLAN.md) · [Docker 部署与旧版升级](DOCKER.md) · [参与开发](CONTRIBUTING.md) · [English](README.en.md)
 
 ## 项目简介
 
-Ouki 是一个面向个人创作者的 AI 写作平台，支持同人文、ACG 二创、影视衍生、原创小说等多种创作场景。平台将 AI 能力深度整合到写作工作流中，提供多阶段续写流水线、结构化记忆系统、剧情图谱、角色扮演对话等能力，帮助创作者在长篇创作中保持叙事一致性。
+Ouki 帮你从一句梗出发，整理人物与世界观设定，续写章节并亲手修改正文。当前可使用项目编辑器和续写工具。2.0 阅读页、酒馆资产导入和短篇模式正在分阶段推进。[免费演示站](https://ouki.go.altare.global) 供试用，不承诺 SLA，模型费用由用户自行承担。
 
 ## 核心特性
 
@@ -72,52 +72,25 @@ Ouki 是一个面向个人创作者的 AI 写作平台，支持同人文、ACG �
 
 ## 快速开始
 
-### 前置要求
-- Node.js 18+
-- Python 3.12+
-- Docker（可选）
+安装并启动 Docker Desktop 或带 Compose v2 的 Docker Engine，确保支持 `docker compose up --wait`。下载解压本仓库，在项目根目录选一条命令。**已部署旧版请在更新前先[备份配置和数据](DOCKER.md#升级与备份)。**
 
-### Docker 一键启动
+Windows PowerShell
 
-```bash
-cp .env.docker.example .env.docker
-docker-compose up -d
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
 
-访问 `http://localhost:3001`
+macOS / Linux（需要 OpenSSL）
 
-### 手动启动
-
-**后端**
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+```sh
+sh scripts/start.sh
 ```
 
-**前端**
-```bash
-cd frontend
-npm install
-npm run dev
-```
+首次启动会生成私有配置和随机密钥，构建镜像并自动迁移数据库。再次执行保留原配置与数据卷。打开 [127.0.0.1:3001](http://127.0.0.1:3001)，注册账号，在模型设置里添加可信任的 OpenAI 兼容服务地址、个人 Key 和模型，激活配置后创建项目，在编辑器试写一段。
 
-### 环境变量
+**Key 保存在服务端数据库中，管理员或备份访问者可能读取明文。** 建议自部署，使用可撤销、有限额的独立 Key。不要将 Key 提交到仓库或交给不信任的站点。模型调用可能产生费用。
 
-后端 `.env`：
-```env
-DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/storyweave
-AI_API_KEY=your-api-key-here
-OPENAI_BASE_URL=https://api.openai.com/v1
-SECRET_KEY=your-jwt-secret
-```
-
-前端 `.env`：
-```env
-VITE_API_BASE_URL=http://localhost:8000
-```
+停止并保留数据用 `docker compose --env-file .env.docker down`。端口、健康检查、备份与报错处理见 [Docker 指南](DOCKER.md)。手动开发环境和测试见 [贡献指南](CONTRIBUTING.md)。
 
 ## 项目结构
 
@@ -226,4 +199,4 @@ ouki/
 
 ## 许可证
 
-MIT License
+[MIT License](LICENSE)

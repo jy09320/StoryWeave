@@ -7,3 +7,9 @@ __pycache__/
 .git
 .gitignore
 Dockerfile
+.env*
+**/.env*
+*.pem
+*.key
+venv/
+data/

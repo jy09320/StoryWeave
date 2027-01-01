@@ -13,7 +13,7 @@ It uses:
 
 Before deploying, make sure you have:
 
-- A Linux server with Docker and Docker Compose installed
+- A Linux server with Docker, Docker Compose and OpenSSL installed
 - A domain or free subdomain pointing to the server's public IP
 - Ports `80` and `443` open on the server firewall / security group
 
@@ -49,10 +49,11 @@ At minimum, update:
 
 - `APP_DOMAIN=ouki.example.com`
 - `ACME_EMAIL=your-email@example.com`
-- `OPENAI_API_KEY=...` or `ANTHROPIC_API_KEY=...`
-- `BACKEND_CORS_ORIGINS=https://ouki.example.com`
+- `BACKEND_CORS_ORIGINS='["https://ouki.example.com"]'`
 
-`init-env.sh` will also generate fresh values for:
+This Compose stack no longer passes host or shared model keys and base URLs to the backend. Before upgrading, move each account to its own trusted provider configuration in the app. Rotate previously exposed keys. Keep real configuration outside source control.
+
+With OpenSSL installed, `init-env.sh` generates fresh values for the following settings. Verify that neither contains a placeholder before deployment.
 
 - `JWT_SECRET_KEY`
 - `POSTGRES_PASSWORD`

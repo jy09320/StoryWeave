@@ -1,52 +1,66 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: storyweave-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-storyweave}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/start.ps1 or sh scripts/start.sh - see DOCKER.md}
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-storyweave}"]
-      interval: 10s
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
 
   backend:
     build:
       context: ./backend
-    container_name: storyweave-backend
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/storyweave}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Missing POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-storyweave}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Missing JWT_SECRET_KEY - see DOCKER.md}
+      OUKI_READER_ENABLED: ${OUKI_READER_ENABLED:-false}
     volumes:
       - backend_data:/app/data
     ports:
-      - "${BACKEND_PORT:-8001}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8001}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, urllib.request, psycopg2
+          urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=3).close()
+          psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=3).close()
+      interval: 10s
+      timeout: 8s
+      start_period: 30s
+      retries: 12
 
   frontend:
     build:
       context: ./frontend
       args:
         VITE_API_BASE_URL: /api
-    container_name: storyweave-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
-      - "${FRONTEND_PORT:-3001}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-3001}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
 volumes:
   postgres_data:

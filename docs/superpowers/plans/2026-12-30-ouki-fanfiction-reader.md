@@ -368,13 +368,17 @@ assert.equal(nextRequests, 1)
 
 ### Task 9a · 开源卫生与一键部署
 
-**取舍**　复用 `docker-compose.yml`、`backend/app/main.py` 的 lifespan、`core/init_db.py` 的迁移和 `frontend/nginx/default.conf` 的同源代理。以下命令是本任务要实现并验证的目标。
+**取舍**　复用 `docker-compose.yml`、`backend/app/main.py` 的 lifespan、`core/init_db.py` 的迁移和 `frontend/nginx/default.conf` 的同源代理。本地部署见 [Docker 启动指南](../../../DOCKER.md)。
 
 - [ ] **先查泄露**。从已跟踪的 `.env.docker` 开始，对当前树、可达历史、示例和构建产物做脱敏扫描，只报路径和字段。疑似真凭据由持有人撤销、轮换并核查使用记录，历史清理须另行协调。未核清前不能声称仓库无真实密钥。
-- [ ] 保留本地工作配置，后续单独取消跟踪并在 `.gitignore` 忽略真实环境文件。清点 `.env.docker.example`、`backend/.env.example`、`deploy/production/.env.example`，只放空值和占位符。生产配置放在发布同步目录外或明确排除，核查 `.github/workflows/deploy.yml` 的同步范围。根目录补齐与 README 一致的 MIT `LICENSE`，核实署名，新增 `CONTRIBUTING.md` 或等价开发入口。
-- [ ] **统一启动**。当前只有数据库探活，Compose 未传入阅读开关与 JWT 密钥，连接串默认值和数据库变量可能脱节。提供 `scripts/start.ps1` 与 `scripts/start.sh`，各平台只需一条启动命令。首次从示例创建缺失配置并生成独立随机密钥，重跑不覆盖。由同一组数据库变量构造连接串，保留已有数据卷。只给本地自部署显式开放试读，演示站单独配置，前端用 `/api`。
-- [ ] 脚本统一调用 `docker compose --env-file .env.docker up -d --build`。复用现有自动升级至 head 和旧库引导，不再并发启动第二个迁移器。后端在迁移成功且数据库可用后才就绪，前端等待后端就绪。验证前端端口、`/api/health`、`/api/reading/capabilities` 和逐段 SSE 代理，数据库只对必要范围开放。
-- [ ] **验收**。`README.md`、`README.en.md`、`DOCKER.md` 与示例端口同步，写明先决条件、启动、更新、备份、保留数据停止，以及端口占用、构建失败、数据库口令或卷不匹配、迁移失败、502 和无 Key 的排查。用干净目录跑两遍，检查首次自动迁移、重启数据保留、缺密钥时不使用默认生产密钥。记录实际验证的平台。
+- [x] 保留本地工作配置，取消跟踪并在 `.gitignore` 忽略真实环境文件。清点 `.env.docker.example`、`backend/.env.example`、`deploy/production/.env.example`，只放空值和占位符。生产配置放在发布同步目录外或明确排除，核查 `.github/workflows/deploy.yml` 的同步范围。根目录补齐与 README 一致的 MIT `LICENSE`，核实署名，新增 `CONTRIBUTING.md` 或等价开发入口。
+- [x] **统一启动**。已补全三个服务的探活、阅读开关和 JWT 密钥传递。提供 `scripts/start.ps1` 与 `scripts/start.sh`，各平台只需一条启动命令。首次从示例创建缺失配置并生成独立随机密钥，重跑不覆盖。由同一组数据库变量构造连接串，保留已有数据卷。只给本地自部署显式开放试读，演示站单独配置，前端用 `/api`。
+- [x] 脚本统一调用 `docker compose --env-file .env.docker up -d --build --wait --wait-timeout 240`。复用现有自动升级至 head 和旧库引导，不再并发启动第二个迁移器。后端在迁移成功且数据库可用后才就绪，前端等待后端就绪。验证前端端口、`/api/health`、`/api/reading/capabilities` 和逐段 SSE 代理，数据库只对必要范围开放。
+- [x] **验收**。`README.md`、`README.en.md`、`DOCKER.md` 与示例端口同步，写明先决条件、启动、更新、备份、保留数据停止，以及端口占用、构建失败、数据库口令或卷不匹配、迁移失败、502 和无 Key 的排查。用干净目录跑两遍，检查首次自动迁移、重启数据保留、缺密钥时不使用默认生产密钥。记录实际验证的平台。
+
+**验证记录**　Windows Docker Desktop（Linux 容器）中用 PowerShell 空卷启动，再用 Git Bash 重建。配置保持不变，原账号与阅读事件保留，迁移到 0017。模拟段落经 Nginx 逐条抵达，数据库备份在独立库恢复。`python scripts/test_deploy.py -v` 覆盖两种启动脚本、缺密钥拒绝启动、定制数据库变量及独立服务器配置。未在原生 macOS / Linux 主机或公网 Caddy 环境实测。
+
+**待确认**　已做当前文件、可达历史和构建产物的脱敏模式扫描。停止跟踪本地配置只能保护后续提交，历史凭据的有效性、撤销和轮换仍需持有人确认。部署模板不传全局模型 Key，已运行的站点和应用内凭据回退仍需 T9b 独立验证。
 
 ### Task 9b · BYOK 凭据隔离和免费演示站
 

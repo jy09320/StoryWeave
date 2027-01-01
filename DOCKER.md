@@ -1,73 +1,77 @@
-# Ouki（偶记） Docker 一键运行说明
+# 在自己的电脑运行 Ouki（偶记）
 
-## 从旧版升级
+准备 Docker Desktop 或 Docker Engine 和带 `up --wait` 的 Docker Compose v2 及以上版本。启动 Docker，切换到 Linux 容器。首次构建需要网络和磁盘空间。使用 macOS 或 Linux 时还需 OpenSSL。无需在本机安装 Python、Node 或 PostgreSQL。
 
-Ouki 沿用原来的数据库名、容器名、数据卷和浏览器存储键。已有部署请保留原来的 `.env.docker`、访问地址和 Compose 项目名，直接在原目录执行第 2 步。
+**旧版用户请在拉取更新前先看[升级与备份](#升级与备份)。** 新版本不再跟踪 `.env.docker`，Git 更新可能移除旧的已跟踪文件。
 
-如果同时更改了仓库目录名，请先用 `docker compose ls` 核对原项目名，再为下文所有 Compose 命令加上相同的 `-p` 参数。例如，原项目名为 `storyweave` 时，运行 `docker compose -p storyweave --env-file .env.docker up --build -d`。换用新的项目名会创建另一组数据卷。升级时请勿执行 `down -v`。
+## 新安装
 
-## 1. 准备环境变量
-将 [`./.env.docker.example`](.env.docker.example) 复制为 `.env.docker`，按需填写：
+下载并解压仓库，或克隆要使用的分支。在含 `docker-compose.yml` 的目录选择一条命令。
 
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
-- 如需修改端口，可调整 `FRONTEND_PORT`、`BACKEND_PORT`、`POSTGRES_PORT`
-- 如需从 Docker、局域网地址或非默认端口访问后端，可调整 `BACKEND_CORS_ORIGINS`（使用英文逗号分隔多个来源）
-- 如需使用代理或兼容网关，可填写 `OPENAI_BASE_URL`、`ANTHROPIC_BASE_URL`
+Windows PowerShell
 
-示例：
-
-```bash
-cp .env.docker.example .env.docker
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
 
-Windows `cmd` 可使用：
+macOS / Linux
 
-```bat
-copy .env.docker.example .env.docker
+```sh
+sh scripts/start.sh
 ```
 
-## 2. 一键启动
-在项目根目录执行：
+首次运行会从 [.env.docker.example](.env.docker.example) 创建本机专用的 `.env.docker`，为 PostgreSQL 和 JWT 分别生成随机密钥。再次运行保留已有文件。若需先改端口，在 Windows 命令末尾追加 `-InitOnly`，或在 macOS / Linux 命令末尾追加 `--init-only`，编辑生成的文件后再正常启动。避免在终端中导出同名变量，它们优先于文件。
 
-```bash
-docker compose --env-file .env.docker up --build -d
-```
+看到 `Ouki is ready` 后打开终端给出的地址。默认端口仅绑定本机。
 
-启动后默认访问：
+| 服务 | 默认地址 | 验证方式 |
+|---|---|---|
+| 写作页面 | [127.0.0.1:3001](http://127.0.0.1:3001) | 打开首页并注册账号 |
+| 同源 API | [健康检查](http://127.0.0.1:3001/api/health) | 返回 `{"status":"ok"}` |
+| 阅读能力 | [试读开关](http://127.0.0.1:3001/api/reading/capabilities) | 新装本地版返回 `{"enabled":true}`，表示后端已开放接口，阅读页仍在开发 |
+| 后端直连 | `127.0.0.1:8001` | 排查代理时访问 `/api/health` |
+| PostgreSQL | `127.0.0.1:5433` | 仅供本机维护，容器内部使用 `db:5432` |
 
-- 前端：`http://localhost:3001`
-- 后端健康检查：`http://localhost:8001/api/health`
-- PostgreSQL：`localhost:5433`
+在网页的模型设置中创建个人配置，填写可信任的 OpenAI 兼容服务地址、自己的 Key 和模型，设为活跃配置，再到项目编辑器尝试续写。模型提供商可能收费。Key 目前以明文存入服务端数据库，管理员和备份访问者可能读取。建议自部署，并使用单独、有限额、可撤销的 Key。不要在不信任的站点输入凭据。不同服务的配置都应填写自己的 Key，当前版本仍在改进配置隔离。
 
-## 3. 停止服务
+## 启动过程
 
-```bash
+脚本执行 `docker compose --env-file .env.docker up -d --build --wait --wait-timeout 240`。等待 PostgreSQL 就绪后，FastAPI 启动时通过 [init_db](backend/app/core/init_db.py) 自动执行 Alembic 升级。旧无版本表的数据库走兼容引导。后端通过 HTTP 与数据库连接检查后才启动 Nginx。前端从同源 `/api` 转发请求，关闭流式响应缓冲。无需另开迁移进程。
+
+根目录 Compose 不向后端传入全局模型 Key 或宿主机 `DATABASE_URL`。容器连接串由 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` 构造，使用 URL 安全字符，建议保留自动生成的十六进制口令。演示站和[独立服务器部署](deploy/production/README.md)使用各自的配置。请勿直接把本机端口公开到互联网。
+
+## 升级与备份
+
+1. **更新前**把 `.env.docker` 备份到仓库外的私有位置。记下 `docker compose ls -a` 显示的旧项目名、实际端口、数据库用户和数据卷。旧版若没有使用 `--env-file`，以运行中服务实际采用的参数为准。旧配置中的模型密钥如曾公开，先在提供商撤销并检查用量。
+2. 暂停写作，在旧服务仍运行时备份数据库和上传文件。下面的命令在容器内生成二进制备份，再复制到上级目录。使用独立的备份目录或文件名，避免覆盖已有备份。备份可能含正文和模型 Key，请加密保管并在独立环境验证恢复。
+
+```sh
+docker compose --env-file .env.docker exec -T db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/ouki.dump'
+docker compose --env-file .env.docker cp db:/tmp/ouki.dump ../ouki.dump
+docker compose --env-file .env.docker cp backend:/app/data ../ouki-data
 docker compose --env-file .env.docker down
 ```
 
-如果需要同时删除数据库卷：
+3. 在原目录更新代码。保留旧项目名和 `postgres_data`、`backend_data` 卷。目录改名时把 `COMPOSE_PROJECT_NAME=原项目名` 写入 `.env.docker`。容器名称改由 Compose 分配，维护命令使用 `db`、`backend`、`frontend` 服务名。
+4. 如果旧文件被 Git 移除，从私有备份恢复数据库参数、端口和已有 JWT 密钥。删除不再使用的全局模型配置和独立连接串。若缺少 `JWT_SECRET_KEY`，用密码管理器生成独立的 64 位十六进制随机值，或运行 `openssl rand -hex 32`，只填入本机文件。变更 JWT 会要求重新登录。需要本地阅读接口时显式添加 `OUKI_READER_ENABLED=true`。
+5. 重新运行启动命令，核对账号、项目和章节。日常停止使用 `docker compose --env-file .env.docker down`，数据卷保留。**不要加 `-v`**。回退数据库前先在独立项目和空卷中恢复备份并核对内容。
 
-```bash
-docker compose --env-file .env.docker down -v
+## 常见问题
+
+```sh
+docker compose --env-file .env.docker ps
+docker compose --env-file .env.docker logs --tail 80 db backend frontend
 ```
 
-## 4. 当前方案说明
-- [`./docker-compose.yml`](docker-compose.yml) 编排了前端、后端、PostgreSQL 三个服务
-- [`./frontend/Dockerfile`](frontend/Dockerfile) 使用 Node 构建 Vite 静态资源，再由 Nginx 提供服务
-- [`./frontend/nginx/default.conf`](frontend/nginx/default.conf) 将 `/api/` 代理到后端容器，并兼容 React Router SPA 路由刷新
-- [`./backend/Dockerfile`](backend/Dockerfile) 使用 Uvicorn 启动 FastAPI
-- 前端通过 [`VITE_API_BASE_URL`](frontend/src/lib/api-client.ts:3) 固定为 `/api`，因此浏览器只需访问前端地址即可
+| 现象 | 处理 |
+|---|---|
+| Docker 无法连接、未知 `--wait` | 启动 Docker Desktop，运行 `docker info` 和 `docker compose version`，检查 Linux 容器与 Compose 版本。 |
+| 端口被占用 | 在 `.env.docker` 修改 `FRONTEND_PORT`、`BACKEND_PORT` 或 `POSTGRES_PORT`，重新运行。只改宿主机端口。 |
+| 构建失败 | 检查磁盘、代理和网络能否访问镜像仓库与依赖源。修复第一条构建错误后重跑。 |
+| 缺少密码或 JWT | 不要直接复制空白示例启动。新装先运行脚本，已有配置按升级步骤补齐。 |
+| 数据库拒绝登录或项目消失 | 核对旧项目名、卷和首次初始化时的口令。改文件不会重设已有数据库口令。不要删卷。 |
+| 迁移失败或启动等待超时 | 查看后端第一条迁移错误，确认数据库可用、备份完整。修复后重跑脚本，勿手动跳过版本。 |
+| 502 或页面连不上 | 先测后端直连，再测同源健康检查。后端单独重建后可执行 `docker compose --env-file .env.docker restart frontend` 刷新代理。 |
+| 无 Key 或模型报错 | 在网页填入自己的 Key，检查提供商、服务地址、模型权限与账户余额。注册和编辑不需要模型。 |
 
-## 5. 当前限制
-当前后端已在应用启动时通过 [`init_db()`](backend/app/core/init_db.py:7) 自动执行 [`Base.metadata.create_all`](backend/app/core/init_db.py:11)，因此在空数据库场景下可以自动建表，Docker 已具备基础“一键启动 + 自动初始化”能力。
-
-当前仍然存在的限制主要是：
-- 目前使用的是 SQLAlchemy `create_all` 自动建表方案，还没有引入 Alembic 迁移体系
-- 当模型结构在后续迭代中发生变化时，现有数据库不会自动执行结构升级
-- 若进入多人协作或正式环境，仍建议补齐迁移脚本、版本管理与更稳健的启动检查
-
-因此，下一步更合理的增强方向是：
-- 引入 Alembic 管理数据库 schema 演进
-- 在容器启动流程中加入显式迁移步骤
-- 为健康检查补充数据库连接与初始化状态校验
+反馈问题时请删除日志中的私人资料、Key 和数据库连接串。请勿公开 `.env.docker` 或 `docker compose config` 输出。

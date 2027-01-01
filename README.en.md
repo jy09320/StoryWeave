@@ -1,12 +1,12 @@
 # Ouki (偶记)
 
-AI-assisted writing for long-form fiction
+An open-source fanfiction writing tool. Self-host Ouki and bring your own model key.
 
-[2.0 fanfiction reading and writing roadmap (Chinese)](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md) · [中文](README.md)
+[Roadmap](PLAN.md) · [Docker guide](DOCKER.md) · [Contributing](CONTRIBUTING.md) · [中文](README.md)
 
 ## 📖 Project Overview
 
-Ouki helps authors write original fiction and fanfiction. It tracks characters, plot threads, and worldbuilding details across chapters and helps authors draft, revise, and continue scenes.
+Use the current editor to develop characters, draft chapters and revise scenes. The reader UI, character card imports and short story mode are on the [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md). The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
 
 ## ✨ Core Features
 
@@ -56,65 +56,27 @@ Ouki helps authors write original fiction and fanfiction. It tracks characters, 
 
 ## 🚀 Quick Start
 
-### Prerequisites
-- Node.js 18+
-- Python 3.12+
-- Docker (optional)
+Install and start Docker Desktop or Docker Engine with Compose v2 supporting `up --wait`. Extract the repository and run one command from its root. No local Node or Python installation is required.
 
-### Local Development
+**Upgrading an existing installation?** Back up `.env.docker` outside the repository before pulling. Git may remove previously tracked copies. Keep your existing Compose project name, database credentials, ports and volumes. Add an independent random `JWT_SECRET_KEY` if missing. See the [upgrade and backup guide](DOCKER.md#升级与备份) before proceeding.
 
-#### Option 1: One-click Docker Start
+Windows PowerShell
 
-```bash
-# Copy environment variables configuration
-cp .env.docker.example .env.docker
-
-# Start all services
-docker-compose up -d
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
 
-#### Option 2: Manual Start
+macOS / Linux with OpenSSL
 
-**Start Backend**
-```bash
-cd backend
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# venv\Scripts\Activate.ps1  # Windows
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start server
-uvicorn app.main:app --reload
+```sh
+sh scripts/start.sh
 ```
 
-**Start Frontend**
-```bash
-cd frontend
+The first run creates private database and JWT secrets, builds images, applies migrations, and waits for all three services. Open [127.0.0.1:3001](http://127.0.0.1:3001), register, and activate a personal configuration with a trusted OpenAI-compatible endpoint, key and model. Create a project and try continuing a chapter. Your provider may charge for calls.
 
-# Install dependencies
-npm install
+**Keys are stored in plaintext in the server database.** Administrators and people with backup access may be able to read them. Prefer self-hosting with a separate, revocable key with a spending limit.
 
-# Start development server
-npm run dev
-```
-
-### Environment Variables Configuration
-
-Backend `.env` configuration:
-```env
-DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/storyweave
-AI_API_KEY=your-api-key-here
-OPENAI_BASE_URL=https://api.openai.com/v1
-```
-
-Frontend Vite environment variables:
-```env
-VITE_API_BASE_URL=http://localhost:8000
-```
+Run the same command to update. Use `docker compose --env-file .env.docker down` to stop while preserving volumes. Check [API health](http://127.0.0.1:3001/api/health) and `docker compose --env-file .env.docker ps`. For port conflicts, edit `FRONTEND_PORT`, `BACKEND_PORT` or `POSTGRES_PORT` in `.env.docker` and restart. See [troubleshooting](DOCKER.md#常见问题) and [local development](CONTRIBUTING.md).
 
 ## 📁 Project Structure
 
@@ -177,7 +139,7 @@ Pending items:
 - Runtime blocking issues
 - Final documentation polishing
 
-See details at [](./.agent/requirements/req-022/implementation_plan.md)
+See details at [the roadmap](PLAN.md)
 
 ## 🤝 Contribution Guidelines
 
@@ -191,7 +153,7 @@ Issues and Pull Requests are welcome!
 
 ## 📄 License
 
-MIT License
+[MIT License](LICENSE)
 
 ---
 

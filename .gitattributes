@@ -1,0 +1,3 @@
+*.sh text eol=lf
+.env.docker.example text eol=lf
+deploy/production/.env.example text eol=lf

@@ -6,7 +6,7 @@ DEPLOY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if [[ ! -f "${DEPLOY_DIR}/.env" ]]; then
   echo "Missing ${DEPLOY_DIR}/.env"
-  echo "Run: cp ${DEPLOY_DIR}/.env.example ${DEPLOY_DIR}/.env"
+  echo "Run: bash ${SCRIPT_DIR}/init-env.sh"
   exit 1
 fi
 
