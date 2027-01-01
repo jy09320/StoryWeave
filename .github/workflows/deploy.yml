@@ -1,0 +1,53 @@
+name: Deploy to Altare
+
+on:
+  push:
+    branches: [feat/ouki-fanfiction-reader, main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-altare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: /api
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p 31363 sg-sgp07.altare.global >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Sync code to server
+        run: |
+          rsync -az --delete --exclude '.git' --exclude 'node_modules' --exclude 'backend/.env' --exclude 'frontend/dist' --exclude 'backend/venv' --exclude 'backend/data' -e "ssh -i ~/.ssh/deploy_key -p 31363" ./ root@sg-sgp07.altare.global:/opt/storyweave/
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy_key -p 31363" frontend/dist/ root@sg-sgp07.altare.global:/opt/storyweave/frontend/dist/
+      - name: Install deps, migrate, restart
+        run: |
+          ssh -i ~/.ssh/deploy_key -p 31363 root@sg-sgp07.altare.global '
+            set -e
+            cd /opt/storyweave/backend
+            pg_dump -h /opt/pgdata -U storyweave storyweave > /root/backup-$(date +%Y%m%d%H%M%S).sql || true
+            ./venv/bin/pip install -q -r requirements.txt
+            ./venv/bin/alembic upgrade head
+            /root/restart-storyweave.sh
+          '
+      - name: Health check
+        run: |
+          for i in $(seq 1 12); do
+            if curl -sf https://ouki.go.altare.global/api/health; then echo OK; exit 0; fi
+            sleep 5
+          done
+          echo "health check failed"; exit 1
