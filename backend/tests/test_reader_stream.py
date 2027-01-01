@@ -233,6 +233,7 @@ async def test_live_durable_events_and_lost_lease(client, reader, provider, isol
 
 @pytest.mark.parametrize("spoiler", [
     "妹妹说：“守塔人幸存了。”", "熄灯人就是渡船人。", "熄灯人的真名是渡船人。",
+    "熄灯人是渡船人。", "熄灯人是谁？她早就知道，熄灯人是渡船人。",
 ])
 async def test_unrevealed_knowledge_is_not_emitted_even_if_checker_misses_it(
     client, reader, provider, spoiler,
@@ -244,6 +245,39 @@ async def test_unrevealed_knowledge_is_not_emitted_even_if_checker_misses_it(
     result = (await client.get(path)).json()
     assert result["status"] == "blocked" and spoiler not in str(result)
     assert len(provider.repairs) == 1
+    assert spoiler not in (await client.get(path + "/events")).text
+
+
+async def test_identity_question_negation_and_speculation_are_not_revelations(client, reader, provider):
+    lines = ["熄灯人是谁？", "难道熄灯人就是渡船人？", "熄灯人是渡船人吗？", "熄灯人不是渡船人。",
+             "她否认熄灯人就是渡船人。", "她还不知道熄灯人是谁。", "如果熄灯人是渡船人，那灯呢？"]
+    provider.chunks = ["\n".join(lines)]
+    path = await start(client, reader)
+    assert await reading_jobs.run_once()
+    result = (await client.get(path)).json()
+    assert result["status"] == "done"
+    assert [e["text"] for e in result["events"] if e.get("text")] == lines
+    assert not provider.repairs
+
+
+async def test_cited_conflict_after_eight_guesses_still_requires_repair(client, reader, stories, provider):
+    text = "她说出了不该知道的名字。"
+    provider.chunks = [text]
+    provider.repair = text
+    provider.check = json.dumps({
+        **json.loads(CLEAR),
+        "knowledge_boundary_conflicts": [
+            *[{"issue": "无依据推测", "evidence": str(i)} for i in range(8)],
+            {"issue": "提前获知姓名", "evidence": stories[2][2].fact_id},
+        ],
+    })
+    path = await start(client, reader)
+    assert await reading_jobs.run_once()
+    result = (await client.get(path)).json()
+    assert result["status"] == "blocked" and text not in str(result)
+    assert text not in (await client.get(path + "/events")).text
+    repair, = provider.repairs
+    assert "提前获知姓名" in repair and "无依据推测" not in repair
 
 
 async def test_real_subscription_can_be_closed_and_sources_rechecked_between_events(

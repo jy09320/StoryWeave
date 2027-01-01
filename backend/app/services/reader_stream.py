@@ -41,12 +41,27 @@ async def _paragraphs(stream: AsyncIterator[str]) -> AsyncIterator[str]:
         yield tail.strip()
 
 
+def _asserts_identity(text: str, name: str) -> bool:
+    pattern = re.escape(name) + r"\s*(?:[就正]?是|的?(?:真实身份|真名)是)\s*([\w·]+)"
+    for match in re.finditer(pattern, text):
+        target = match[1]
+        if target.startswith(("谁", "什么", "哪", "否", "不是", "个谜")) or target.endswith(("吗", "么", "呢")):
+            continue
+        if text[match.end():].lstrip().startswith(("？", "?")):
+            continue
+        prefix = text[:match.start()]
+        if re.search(r"(?:否认|并非|不相信|不确定|不知(?:道)?|难道|如果|假如|猜测|怀疑|也许|或许)[，：、“\s]*$", prefix):
+            continue
+        return True
+    return False
+
+
 def _boundary_issue(text: str, ctx: ReadingContext) -> str | None:
     """Use effective facts only. An overridden canon fate cannot contradict a locked wish."""
     for goal in ctx.constraints:
         # A pending "investigate who X is" is a boundary, not a revelation.
         for name in re.findall(r"(?:查清|查出|弄清|调查)谁是([\w·]{1,26})", goal):
-            if re.search(re.escape(name) + r"(?:就是|正是|的?(?:真实身份|真名)是)[\w·]+", text):
+            if _asserts_identity(text, name):
                 return "尚在调查的身份被直接揭示"
     for fact in ctx.facts:
         if fact.field != "fate":

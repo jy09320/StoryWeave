@@ -109,12 +109,11 @@ class ContinuityCheckerService:
 
     def parse_report(self, raw, context_bundle):
         payload = self._extract_json_payload(raw)
-        normalized = self._normalize_report(payload)
+        cited = set(context_bundle["reading_fact_ids"]) if "reading_fact_ids" in context_bundle else None
+        normalized = self._normalize_report(payload, cited)
         complete = True
-        if "reading_fact_ids" in context_bundle:
-            cited = set(context_bundle["reading_fact_ids"])
+        if cited is not None:
             for key in CONFLICT_FIELDS:
-                normalized[key] = [issue for issue in normalized[key] if issue["evidence"] in cited]
                 if not isinstance(payload.get(key), list) or len(normalized[key]) != len(payload[key]):
                     complete = False
             # A discarded guess cannot affect severity or trigger a rewrite.
@@ -379,15 +378,11 @@ class ContinuityCheckerService:
             parts.extend([reading, "每项冲突的 evidence 仅填写对应依据的 id。无对应依据时不判冲突。"])
         return "\n\n".join(parts)
 
-    def _normalize_report(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _normalize_report(self, payload: dict[str, Any], cited: set[str] | None = None) -> dict[str, Any]:
         return {
             "severity": self._normalize_severity(payload.get("severity")),
             "summary": safe_text(payload.get("summary")) or "",
-            "timeline_conflicts": self._normalize_issue_list(payload.get("timeline_conflicts")),
-            "character_conflicts": self._normalize_issue_list(payload.get("character_conflicts")),
-            "world_rule_conflicts": self._normalize_issue_list(payload.get("world_rule_conflicts")),
-            "knowledge_boundary_conflicts": self._normalize_issue_list(payload.get("knowledge_boundary_conflicts")),
-            "open_loop_misalignment": self._normalize_issue_list(payload.get("open_loop_misalignment")),
+            **{key: self._normalize_issue_list(payload.get(key), cited) for key in CONFLICT_FIELDS},
             "style_violations": self._normalize_issue_list(payload.get("style_violations")),
             "ai_tell_issues": [],
             "evidence": [],
@@ -461,7 +456,7 @@ class ContinuityCheckerService:
             return f"发现较高连续性风险，主要集中在{label_text}；首要问题：{lead_issue or '需要人工复核'}。"
         return f"发现一些连续性风险，主要集中在{label_text}；首要问题：{lead_issue or '需要人工复核'}。"
 
-    def _normalize_issue_list(self, value: object) -> list[dict[str, str]]:
+    def _normalize_issue_list(self, value: object, cited: set[str] | None = None) -> list[dict[str, str]]:
         if not isinstance(value, list):
             return []
         normalized: list[dict[str, str]] = []
@@ -471,6 +466,9 @@ class ContinuityCheckerService:
             issue = safe_text(item.get("issue"))
             reason = safe_text(item.get("reason"))
             evidence = safe_text(item.get("evidence"))
+            # Uncited guesses must not crowd real conflicts out of the repair budget.
+            if cited is not None and evidence not in cited:
+                continue
             suggestion = safe_text(item.get("suggestion"))
             if not any([issue, reason, evidence, suggestion]):
                 continue
