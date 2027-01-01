@@ -44,6 +44,13 @@ async def _lock_project(db, owner_id, run_id):
     return binding
 
 
+async def _decision_run(db, owner_id, run_id):
+    run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
+    if run.status == "superseded":
+        _stale("action")
+    return run
+
+
 async def _current(db, run):
     # Do not pass the old cursor: a newer, shorter body must give 409, not 422.
     point = StoryPoint(project_id=run.project_id, chapter_id=run.chapter_id)
@@ -184,7 +191,7 @@ async def _check_prospective(db, chapter, plain, action, result):
 async def save_instruction(db, owner_id, run_id, data: NextInstruction) -> str:
     binding = await _lock_project(db, owner_id, run_id)
     _enabled()
-    run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
+    run = await _decision_run(db, owner_id, run_id)
     if binding.state_version != data.expected_version:
         _stale("state_version")
     ctx = await _current(db, run)
@@ -362,7 +369,7 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
         _stale("action")
 
     jobs, dependent = await _lock_jobs(db, owner_id, binding.project_id, run_id, history[0] if undo else None)
-    run = await reader_stream.owned_run(db, owner_id, run_id, lock=True)
+    run = await _decision_run(db, owner_id, run_id)
     ctx = await _current(db, run)
     expected = history[0].stamp if undo else ContextStamp.model_validate(run.snapshot["stamp"])
     # For undo compare against the source action's post-state, excluding
@@ -391,6 +398,12 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
         await reader_stream.cancel_run(db, owner_id, job_id)
     if undo:
         await _undo(db, run, history[0], result, dependent)
+        # Cancellation stops publishers but cannot invalidate finished text.
+        # A whole rewrite can leave the project and instruction stamps unchanged.
+        await db.execute(update(ReadingRun).where(
+            ReadingRun.id.in_(jobs), ReadingRun.owner_id == owner_id,
+            ReadingRun.project_id == run.project_id,
+        ).values(status="superseded"))
     generate = False
     if action.kind == "continue":
         generate = await _continue(db, chapter, result)

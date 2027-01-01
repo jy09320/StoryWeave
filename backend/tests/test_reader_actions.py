@@ -340,6 +340,39 @@ async def test_undo_cancels_redirected_descendant(client, candidate, db):
     assert (await client.get(retry)).json()["stamp"]["instruction_ids"] == [pending]
 
 
+@pytest.mark.parametrize("decision", ["save", "continue", "instructions"])
+async def test_undo_without_stamp_change_invalidates_only_replacement(client, candidate, db, decision):
+    path, view = candidate
+    rewrite = await post(client, path, action(view, "redirect"))
+    child = "reading/runs/" + rewrite["next_run_id"]
+    assert await reading_jobs.run_once()
+    replacement = (await client.get(child)).json()
+    assert replacement["status"] == "done" and replacement["stamp"] == view["stamp"]
+    independent = await start(client, dict(project_id=view["project_id"], chapter_id=view["chapter_id"],
+                                           request_id="independent"))
+    assert await reading_jobs.run_once()
+    other = (await client.get(independent)).json()
+    assert other["stamp"] == replacement["stamp"]
+    assert (await client.put(child + "/draft", json=dict(
+        text="私人修改", visible_seq=3, draft_version=0))).is_success
+    undone = await post(client, path, action(view, "undo", stamp=rewrite["stamp"]))
+    assert undone["stamp"] == replacement["stamp"]
+    if decision == "instructions":
+        response = await client.post(child + "/instructions", json=dict(
+            text="先写雾", scope="next_chapter", expected_version=0))
+        assert response.status_code == 409
+        denied = response.json()
+    else:
+        denied = await post(client, child, action(replacement, decision, request_id="late",
+                            visible_seq=3, draft_version=1), 409)
+    assert denied["error"]["details"]["code"] == "stale_context"
+    history = (await client.get(child)).json()
+    assert history["status"] == "superseded"
+    assert history["events"] == replacement["events"] and history["draft"]["text"] == "私人修改"
+    assert not (await db.get(Chapter, view["chapter_id"])).plain_text
+    assert (await post(client, independent, action(other, "save", request_id="accepted")))["revision_id"]
+
+
 @pytest.mark.parametrize("undo_parent", [True, False])
 async def test_undo_same_chapter_redirect_chain(client, candidate, db, undo_parent):
     path, view = candidate

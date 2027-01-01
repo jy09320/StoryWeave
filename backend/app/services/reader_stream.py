@@ -24,7 +24,7 @@ from app.services.reading_context import (
     WRITER_SYSTEM_PROMPT, model_facts, reading_bundle, reading_prompt, resolve_context, writer_prompt,
 )
 
-TERMINAL = {"blocked", "done", "cancelled"}
+TERMINAL = {"blocked", "done", "cancelled", "superseded"}
 CHECK_TIMEOUT = 10
 _FATES = {"幸存": "幸存", "活下来": "幸存", "遇难": "遇难", "死去": "遇难", "失踪": "失踪"}
 
