@@ -350,7 +350,7 @@ assert retry.consumed == 0
 - 输入 T2、T6–T8 的 HTTP 契约。
 - 输出 `/projects/:projectId/read`。`startStory(input: StartStory): Promise<StoryStart>、subscribeRun(id: string, after: number, signal: AbortSignal): AsyncIterable<ReaderEvent>、applyAction(id: string, action: ReaderAction): Promise<ActionResult>`。测试脚本使用 Node 的 `assert/strict`，参数 reader-flow 启动本地模拟场景。
 
-- [ ] 在测试文件中写 `test_continue_after_intervention`。用 Playwright 模拟接口，覆盖无库立即开读、同名版本选择、选区含表情、刷新恢复、冲突和取消。首次继续前可看见说明，未核实内容需确认。
+- [x] 在测试文件中写 `test_continue_after_intervention`。用 Playwright 模拟接口，覆盖无库立即开读、同名版本选择、选区含表情、刷新恢复、冲突和取消。首次继续前可看见说明，未核实内容需确认。
 
 ```javascript
 assert.equal(await title.textContent(), '第2章 冲突升级')
@@ -358,13 +358,13 @@ assert.equal(savedText, '灯灭了🌙，她停下。')
 assert.equal(nextRequests, 1)
 ```
 
-- [ ] 运行 `node scripts/reader-smoke.mjs reader-flow`，确认用例因没有可用阅读入口而失败。
-- [ ] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。使用 T7 已提供的能力开关。拦截浏览器网络请求验证阅读页不会再调用 `/ai/continuation/*`。关闭后可编辑已采纳正文，不自动降级到旧 AI。
-- [ ] `visible_seq` 取已渲染的最后一个正文段落序号，单独保存断线续传位置。撤销用原候选和上次操作返回的 `action.stamp`。已作废的替代稿（`superseded`）仅供对照，允许找回私人草稿，禁止再次采纳或提交指令。
-- [ ] 接入继续读、改走向、改正文、查看依据、撤销、重试。编辑已采纳章节仍用原编辑器并传 expected_version。刷新后恢复位置和草稿，自动滚动不打断选字。失败时保留原文。按账号和项目记录恢复位置，读取 resume 之前校验本人归属，切换账号后不得使用上一账号的状态。
-- [ ] 对接 T6 的项目详情 `state_version`。编辑器草稿绑定打开时的版本，旧保存回执不可清除后续输入。创建、更新、手改记忆用请求体传 `expected_version`，删除、重排、刷新记忆与批量建章用查询参数传。同步核对 `project-workspace-page.tsx`、`project-settings-page.tsx`、`unified-assistant-panel.tsx` 和 `services/ai.ts`。刷新记忆的 202 表示已排队。双标签页冲突时保留本地改文，禁止自动换用最新版重试。未绑定项目维持原协议。
-- [ ] 重跑 `node scripts/reader-smoke.mjs reader-flow`，全部通过，退出码为 0。
-- [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: let readers steer and edit a second chapter"`。
+- [x] 运行 `node scripts/reader-smoke.mjs reader-flow`，确认用例因没有可用阅读入口而失败。
+- [x] 从工作台输入原作与愿望，选择分歧点后进入阅读路由。用带登录头的 fetch 读 SSE，按序号去重，手写草稿与显示段落分离，选区按 Unicode 码点传输。仅新增请求保留结构化 409 详情。使用 T7 已提供的能力开关。拦截浏览器网络请求验证阅读页不会再调用 `/ai/continuation/*`。关闭后可编辑已采纳正文，不自动降级到旧 AI。
+- [x] `visible_seq` 取已渲染的最后一个正文段落序号，单独保存断线续传位置。撤销用原候选和上次操作返回的 `action.stamp`。已作废的替代稿（`superseded`）仅供对照，允许找回私人草稿，禁止再次采纳或提交指令。
+- [x] 接入继续读、改走向、改正文、查看依据、撤销、重试。编辑已采纳章节仍用原编辑器并传 expected_version。刷新后恢复位置和草稿，自动滚动不打断选字。失败时保留原文。按账号和项目记录恢复位置，读取 resume 之前校验本人归属，切换账号后不得使用上一账号的状态。
+- [x] 对接 T6 的项目详情 `state_version`。编辑器草稿绑定打开时的版本，旧保存回执不可清除后续输入。创建、更新、手改记忆用请求体传 `expected_version`，删除、重排、刷新记忆与批量建章用查询参数传。同步核对 `project-workspace-page.tsx`、`project-settings-page.tsx`、`unified-assistant-panel.tsx` 和 `services/ai.ts`。刷新记忆的 202 表示已排队。双标签页冲突时保留本地改文，禁止自动换用最新版重试。未绑定项目维持原协议。
+- [x] 重跑 `node scripts/reader-smoke.mjs reader-flow`，全部通过，退出码为 0。
+- [x] 核对本任务的暂存差异，单独提交 `git commit -m "feat: let readers steer and edit a second chapter"`。
 
 ### Task 9a · 开源卫生与一键部署
 

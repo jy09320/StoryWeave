@@ -340,10 +340,11 @@ export async function sendUnifiedAssistantMessage(
 export async function applyChapters(
   projectId: string,
   payload: ApplyChaptersPayload,
+  expected_version?: number,
 ): Promise<ApplyChaptersResponse> {
   const { data } = await apiClient.post<ApplyChaptersResponse>(
     `/projects/${projectId}/ai-assistant/apply-chapters`,
-    payload,
+    payload, { params: { expected_version } },
   )
   return data
 }

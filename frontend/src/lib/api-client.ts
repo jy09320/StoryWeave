@@ -1,4 +1,19 @@
 import axios from 'axios'
+import type { LibraryChoice } from '@/types/reading'
+
+export class ReaderConflict extends Error {
+  readonly details
+  constructor(details: {
+    code: string
+    changes?: string[]
+    chapter_id?: string
+    rule_id?: string
+    candidates?: LibraryChoice[]
+  }) {
+    super('依据已变化，请核对后再操作。')
+    this.details = details
+  }
+}
 
 const baseURL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api'
 
@@ -31,6 +46,17 @@ apiClient.interceptors.response.use(
 
     if (error.response?.status === 504) {
       return Promise.reject(new Error('AI 请求超时：世界观生成通常更慢，请稍后重试；如果你使用 Docker，请重新构建前端以应用更长的 Nginx 代理超时。'))
+    }
+
+    if (error.response?.status === 409) {
+      const details = error.response.data?.error?.details ?? error.response.data?.detail
+      if (details?.code && /^\/(reading|canon)\//.test(error.config?.url)) {
+        return Promise.reject(new ReaderConflict(details))
+      }
+      if (details?.code === 'stale_context' &&
+          (error.config?.url?.startsWith('/chapters/') || error.config?.url?.endsWith('/apply-chapters'))) {
+        return Promise.reject(new Error('作品已在其他窗口更新，当前修改未保存。请先保留本地改文，再核对最新版本。'))
+      }
     }
 
     const message =

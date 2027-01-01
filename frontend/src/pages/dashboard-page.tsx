@@ -6,6 +6,7 @@ import { Plus, Sparkle, Trash } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { StoryEntry } from '@/components/reader/start-story'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import {
@@ -463,6 +464,8 @@ export function DashboardPage() {
 
         <RecentActivityHeatmap days={heatmapDays} compact stats={stats} />
       </section>
+
+      <StoryEntry />
 
       <section ref={revealRef} className="surface-raised transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-px hover:shadow-[0_4px_16px_oklch(0.20_0.025_240/0.06)]">
         <div className="flex items-center justify-between border-b border-border/70 px-5 py-4">

@@ -400,7 +400,19 @@ export function ProjectEditorPage() {
     [projectQuery.data?.project_characters],
   )
 
+  // Pin a draft to its original version. Only our own successful writes can advance it.
+  const versions = useRef(new Map<string, number | undefined>())
+  const latestInput = useRef(new Map<string, EditorFormState>())
+  function versionFor(id: string) {
+    if (!versions.current.has(id)) versions.current.set(id, projectQuery.data?.state_version ?? undefined)
+    return versions.current.get(id)
+  }
+  function acknowledge(id: string, version?: number | null) {
+    if (version != null) versions.current.set(id, version)
+  }
+
   const saveChapterMutation = useMutation({
+    scope: { id: 'editor-' + projectId },
     mutationFn: async ({
       targetChapterId,
       payload,
@@ -410,6 +422,7 @@ export function ProjectEditorPage() {
       saveMode: 'auto' | 'manual'
     }) => {
       return updateChapter(targetChapterId, {
+        expected_version: versionFor(targetChapterId),
         title: payload.title.trim(),
         status: payload.status,
         plain_text: payload.plainText,
@@ -418,7 +431,9 @@ export function ProjectEditorPage() {
       })
     },
     onSuccess: async (updatedChapter: Chapter, variables) => {
+      acknowledge(updatedChapter.id, updatedChapter.state_version)
       await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
+      if (latestInput.current.get(updatedChapter.id) !== variables.payload) return
       setDrafts((prev) => ({
         ...prev,
         [updatedChapter.id]: buildEditorForm(updatedChapter),
@@ -483,6 +498,8 @@ export function ProjectEditorPage() {
 
   function scheduleAutosave(targetChapterId: string, nextForm: EditorFormState) {
     clearAutosaveTimer()
+    versionFor(targetChapterId)
+    latestInput.current.set(targetChapterId, nextForm)
 
     autosaveTimerRef.current = window.setTimeout(() => {
       if (!nextForm.title.trim()) {
@@ -611,8 +628,13 @@ export function ProjectEditorPage() {
     if (!chapterId) return
     setIsMemoryLoading(true)
     try {
-      const memory = await refreshChapterMemory(chapterId)
-      setChapterMemory(memory)
+      const memory = await refreshChapterMemory(chapterId, versionFor(chapterId))
+      acknowledge(chapterId, memory.state_version)
+      if ('status' in memory && memory.status === 'queued') {
+        toast.success('章节记忆已排队')
+        return
+      }
+      setChapterMemory(memory as ChapterMemory)
       toast.success('章节记忆已重新生成')
     } catch {
       toast.error('记忆生成失败')
@@ -624,7 +646,8 @@ export function ProjectEditorPage() {
   async function handleSidebarMemoryUpdate(payload: ChapterMemoryUpdatePayload) {
     if (!chapterId) return
     try {
-      const updated = await updateChapterMemory(chapterId, payload)
+      const updated = await updateChapterMemory(chapterId, { ...payload, expected_version: versionFor(chapterId) })
+      acknowledge(chapterId, updated.state_version)
       setChapterMemory(updated)
       toast.success('章节记忆已保存')
     } catch {
@@ -636,11 +659,13 @@ export function ProjectEditorPage() {
     if (!chapterId || !chapter) return
     setIsCompletingChapter(true)
     try {
-      let updatedChapter = await updateChapter(chapterId, { status: 'done' })
+      let updatedChapter = await updateChapter(chapterId, { status: 'done', expected_version: versionFor(chapterId) })
+      acknowledge(chapterId, updatedChapter.state_version)
       if (!updatedChapter.summary) {
         const memory = chapterMemory ?? (await getChapterMemory(chapterId))
         if (memory?.summary_short) {
-          updatedChapter = await updateChapter(chapterId, { summary: memory.summary_short })
+          updatedChapter = await updateChapter(chapterId, { summary: memory.summary_short, expected_version: versionFor(chapterId) })
+          acknowledge(chapterId, updatedChapter.state_version)
         }
       }
       await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
@@ -755,7 +780,9 @@ export function ProjectEditorPage() {
 
     clearAutosaveTimer()
 
-    await saveChapterMutation.mutateAsync({
+    versionFor(chapter.id)
+    latestInput.current.set(chapter.id, activeForm)
+    saveChapterMutation.mutate({
       targetChapterId: chapter.id,
       payload: activeForm,
       saveMode: 'manual',

@@ -1,0 +1,136 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowLeft, BookOpenText } from '@phosphor-icons/react'
+
+import { ReaderControls } from '@/components/reader/reader-controls'
+import { Button } from '@/components/ui/button'
+import { useAuth } from '@/contexts/auth-context'
+import { getProject } from '@/services/projects'
+import { readerEnabled, readRun, resume, startRun, subscribeRun } from '@/services/reading'
+import type { Run } from '@/types/reading'
+
+export function ReaderPage() {
+  const { user } = useAuth()
+  const { projectId } = useParams()
+  return user && projectId
+    ? <Book key={user.id + ':' + projectId} owner={user.id} projectId={projectId} />
+    : null
+}
+
+function Book({ owner, projectId }: { owner: string; projectId: string }) {
+  const [target, setTarget] = useState<{ id: string; previous?: Run }>()
+  const [attempt, setAttempt] = useState(0)
+  const book = useQuery({
+    queryKey: ['reader', owner, projectId, target?.id, attempt],
+    retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    queryFn: async () => {
+      const project = await getProject(projectId)
+      const enabled = await readerEnabled()
+      if (!enabled) return { project, enabled }
+      const id = target?.id ?? (await resume(projectId))?.run_id
+      if (!id) return { project, enabled }
+      const run = await readRun(id)
+      if (run.project_id !== projectId) throw new Error('无法打开这本书')
+      return { project, enabled, run }
+    },
+  })
+  const { project, enabled, run } = book.data ?? {}
+  const chapter = project?.chapters.find(ch => ch.id === run?.chapter_id) ?? project?.chapters[0]
+  const open = (id: string, previous?: Run) => {
+    setTarget({ id, previous })
+    setAttempt(n => n + 1)
+  }
+  return (
+    <main className="min-h-dvh bg-background px-5 pb-20 text-foreground">
+      <div className="mx-auto max-w-[42rem]">
+        <nav className="flex items-center justify-between gap-3 border-b py-5 text-sm text-muted-foreground">
+          <Link className="flex items-center gap-2 hover:text-primary" to="/workspace"><ArrowLeft />工作台</Link>
+          <span className="truncate">{project?.title}</span>
+          {chapter && <Link className="shrink-0 hover:text-primary" to={'/projects/' + projectId + '/editor/' + chapter.id}>编辑正文</Link>}
+        </nav>
+        {book.isPending && <p className="py-12">正在翻开上次读到的章节…</p>}
+        {book.isError && <p role="alert" className="py-12">无法打开这本书，请确认账号和资料版本。<Button variant="link" onClick={() => book.refetch()}>重试</Button></p>}
+        {chapter && <>
+          <header className="mb-9 mt-12">
+            <BookOpenText className="mb-4 size-6 text-primary" />
+            <h1 className="font-serif text-3xl font-semibold leading-snug">{chapter.title}</h1>
+          </header>
+          {chapter.plain_text && !run?.action?.revision_id &&
+            <p className="mb-6 whitespace-pre-wrap break-words font-serif text-lg leading-9">{chapter.plain_text}</p>}
+          {run ? <Pages key={run.run_id + ':' + attempt} initial={run} previous={target?.previous}
+            positionKey={['ouki', owner, projectId, run.run_id].join(':')} open={open} />
+            : enabled ? <Begin project={projectId} chapter={chapter.id} open={open} />
+              : <p>试读暂未开放，已采纳的章节仍可编辑。</p>}
+        </>}
+      </div>
+    </main>
+  )
+}
+
+function Begin({ project, chapter, open }: { project: string; chapter: string; open: (id: string) => void }) {
+  const [key] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  return <Button disabled={busy} onClick={async () => {
+    setBusy(true)
+    try { open(await startRun(project, chapter, key)) }
+    catch { setFailed(true) }
+    finally { setBusy(false) }
+  }}>{failed ? '重试' : '开始试读'}</Button>
+}
+
+interface PageProps {
+  initial: Run
+  previous?: Run
+  positionKey: string
+  open: (id: string, previous?: Run) => void
+}
+
+function Pages({ initial, previous, positionKey, open }: PageProps) {
+  const [run, setRun] = useState(initial)
+  const [disconnected, setDisconnected] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [offset] = useState(() => ({ seq: initial.last_seq }))
+  useEffect(() => {
+    const restore = requestAnimationFrame(() => window.scrollTo(0, Number(localStorage.getItem(positionKey)) || 0))
+    const save = () => localStorage.setItem(positionKey, String(window.scrollY))
+    window.addEventListener('scroll', save, { passive: true })
+    return () => {
+      cancelAnimationFrame(restore)
+      window.removeEventListener('scroll', save)
+    }
+  }, [positionKey])
+
+  useEffect(() => {
+    if (!['running', 'queued'].includes(initial.status)) return
+    const controller = new AbortController()
+    const { signal } = controller
+    async function watch() {
+      try {
+        for await (const event of subscribeRun(initial.run_id, offset.seq, signal)) {
+          if (signal.aborted) return
+          offset.seq = event.seq
+          const terminal = ['done', 'cancelled', 'blocked'].includes(event.kind)
+          setRun(current => current.status === 'cancelled' ? current : {
+            ...current, status: terminal ? event.kind : 'running', last_seq: event.seq,
+            events: [...current.events, event],
+          })
+          if (terminal) return
+        }
+      } catch {
+        // Retain visible text. A reconnect resumes at the last complete frame.
+      }
+      if (!signal.aborted) setDisconnected(true)
+    }
+    void watch()
+    return () => controller.abort()
+  }, [initial, offset, retry])
+
+  return <>
+    <ReaderControls run={run} previous={previous} open={open}
+      onCancel={status => setRun(current => ({ ...current, status }))} />
+    {disconnected && ['running', 'queued'].includes(run.status) &&
+      <Button variant="outline" onClick={() => { setDisconnected(false); setRetry(n => n + 1) }}>重新连接</Button>}
+  </>
+}

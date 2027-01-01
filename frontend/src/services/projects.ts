@@ -65,12 +65,12 @@ export async function updateChapter(chapterId: string, payload: ChapterUpdatePay
   return data
 }
 
-export async function deleteChapter(chapterId: string) {
-  await apiClient.delete(`/chapters/${chapterId}`)
+export async function deleteChapter(chapterId: string, expected_version?: number) {
+  await apiClient.delete(`/chapters/${chapterId}`, { params: { expected_version } })
 }
 
-export async function reorderChapters(projectId: string, payload: ChapterReorderItem[]) {
-  const { data } = await apiClient.put<Chapter[]>(`/chapters/reorder/${projectId}`, payload)
+export async function reorderChapters(projectId: string, payload: ChapterReorderItem[], expected_version?: number) {
+  const { data } = await apiClient.put<Chapter[]>(`/chapters/reorder/${projectId}`, payload, { params: { expected_version } })
   return data
 }
 
@@ -97,8 +97,10 @@ export async function updateChapterMemory(chapterId: string, payload: ChapterMem
   return data
 }
 
-export async function refreshChapterMemory(chapterId: string) {
-  const { data } = await apiClient.post<ChapterMemory>(`/chapters/${chapterId}/memory/refresh`)
+export async function refreshChapterMemory(chapterId: string, expected_version?: number) {
+  const { data } = await apiClient.post<ChapterMemory | { status: 'queued'; state_version: number }>(
+    `/chapters/${chapterId}/memory/refresh`, null, { params: { expected_version } },
+  )
   return data
 }
 

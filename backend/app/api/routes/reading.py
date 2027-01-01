@@ -4,12 +4,14 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import async_session, get_db
-from app.models import User
+from app.models import Project, User
+from app.models.reading import ReaderDraft, ReadingRun
 from app.schemas.reading import ActionResult, DraftUpdate, DraftView, NextInstruction, ReaderAction, RunView, StartRun
 from app.services import reader_actions, reader_stream
 
@@ -26,6 +28,27 @@ router = APIRouter(dependencies=[Depends(_private)])
 @router.get("/capabilities")
 async def capabilities():
     return {"enabled": settings.OUKI_READER_ENABLED}
+
+
+@router.get("/projects/{project_id}/resume")
+async def resume(
+    project_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    if not await db.scalar(select(Project.id).filter_by(id=project_id, owner_id=user.id)):
+        raise HTTPException(404, "Project not found")
+    # Only a saved draft attests to a rendered prefix across devices.
+    # Keep local scroll on-device, never substitute the published tail.
+    row = (await db.execute(
+        select(ReadingRun.id, ReadingRun.chapter_id, ReaderDraft.visible_seq, ReaderDraft.draft_version)
+        .outerjoin(ReaderDraft, ReadingRun.id == ReaderDraft.run_id)
+        .where(ReadingRun.project_id == project_id, ReadingRun.owner_id == user.id,
+               ReadingRun.status != "superseded")
+        .order_by(ReadingRun.created_at.desc(), ReadingRun.id.desc()).limit(1)
+    )).first()
+    if row:
+        return dict(run_id=row.id, chapter_id=row.chapter_id, visible_seq=row.visible_seq or 0,
+                    draft_version=row.draft_version or 0)
+    return None
 
 
 @router.post("/runs")

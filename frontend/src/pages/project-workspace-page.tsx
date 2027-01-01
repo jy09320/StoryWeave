@@ -118,7 +118,7 @@ export function ProjectWorkspacePage() {
   })
 
   const deleteChapterMutation = useMutation({
-    mutationFn: deleteChapter,
+    mutationFn: (id: string) => deleteChapter(id, projectQuery.data?.state_version ?? undefined),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
       toast.success('章节已删除')
@@ -174,6 +174,7 @@ export function ProjectWorkspacePage() {
     }
 
     createChapterMutation.mutate({
+      expected_version: project?.state_version ?? undefined,
       project_id: projectId,
       title,
     })
@@ -276,6 +277,7 @@ export function ProjectWorkspacePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {project.state_version != null && <Link className="inline-flex h-9 items-center px-3 text-sm text-primary" to={`/projects/${project.id}/read`}>接着读</Link>}
           {latestChapter ? (
             <Link
               to={`/projects/${project.id}/editor/${latestChapter.id}`}

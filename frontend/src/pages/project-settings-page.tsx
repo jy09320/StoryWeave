@@ -164,6 +164,7 @@ export function ProjectSettingsPage() {
         extra_notes: draft.notes.length > 0 ? draft.notes.join('\n') : project.world_setting?.extra_notes ?? null,
       })
 
+      let version = project.state_version ?? undefined
       const existingTitles = new Set(project.chapters.map((chapter) => chapter.title.trim()))
       for (const [index, title] of draft.opening_chapters.entries()) {
         const normalized = title.trim()
@@ -171,12 +172,14 @@ export function ProjectSettingsPage() {
           continue
         }
 
-        await createChapter({
+        const created = await createChapter({
+          expected_version: version,
           project_id: project.id,
           title: normalized,
           order_index: project.chapters.length + index + 1,
           notes: `来自 AI 项目草案的开篇建议，第 ${index + 1} 章。`,
         })
+        version = created.state_version ?? version
       }
     },
     onSuccess: async () => {

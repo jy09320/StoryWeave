@@ -179,7 +179,7 @@ export function ProjectAIWorkspacePage() {
 
         <div className="min-h-0 border-b border-border xl:border-b-0 xl:border-r">
           {activeSession && (
-            <UnifiedAssistantPanel projectId={project.id} />
+            <UnifiedAssistantPanel projectId={project.id} stateVersion={project.state_version ?? undefined} />
           )}
         </div>
 

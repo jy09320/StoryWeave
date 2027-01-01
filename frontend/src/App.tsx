@@ -25,6 +25,7 @@ import { ProjectWorldPage } from '@/pages/project-world-page'
 import { ProjectGraphPage } from '@/pages/project-graph-page'
 import { ProjectWorkspacePage } from '@/pages/project-workspace-page'
 import { RegisterPage } from '@/pages/register-page'
+import { ReaderPage } from '@/pages/reader-page'
 import { SettingsPage } from '@/pages/settings-page'
 
 const router = createBrowserRouter([
@@ -39,6 +40,10 @@ const router = createBrowserRouter([
   {
     path: '/register',
     element: <RegisterPage />,
+  },
+  {
+    path: '/projects/:projectId/read',
+    element: <ProtectedRoute><ReaderPage /></ProtectedRoute>,
   },
   {
     path: '/',

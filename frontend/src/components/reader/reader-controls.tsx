@@ -1,0 +1,237 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Textarea } from '@/components/ui/textarea'
+import { ReaderConflict } from '@/lib/api-client'
+import { queryClient } from '@/lib/query-client'
+import { applyAction, cancelRun, evidence, nextInstruction, saveDraft, startRun } from '@/services/reading'
+import type { Draft, Evidence, ReaderAction, Run } from '@/types/reading'
+
+interface Props {
+  run: Run
+  previous?: Run
+  open: (id: string, previous?: Run) => void
+  onCancel: (status: string) => void
+}
+
+export function ReaderControls({ run, previous, open, onCancel }: Props) {
+  const article = useRef<HTMLElement>(null)
+  const parts = run.events.filter(e => e.kind === 'segment' || e.kind === 'unverified')
+  const generated = parts.map(e => e.text).join('\n')
+  const [draft, setDraft] = useState<Draft | null>(run.draft ?? null)
+  const [saved, setSaved] = useState(draft)
+  const [saving, setSaving] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [warning, setWarning] = useState('')
+  const [confirmation, setConfirmation] = useState<ReaderAction>()
+  const [conflict, setConflict] = useState<{ chapter: string; retry: () => void }>()
+  const [source, setSource] = useState<Evidence>()
+  const [direction, setDirection] = useState('')
+  const [mode, setMode] = useState<'redirect' | 'next'>()
+  const [cut, setCut] = useState<number>()
+  const [selection, setSelection] = useState<number>()
+  const retryKey = useRef<{ payload: string; key: string } | null>(null)
+  const visible = draft?.visible_seq ?? parts.at(-1)?.seq ?? 0
+  const uncertain = parts.some(e => e.kind === 'unverified' && e.seq <= visible)
+  const evidenceIds = [...new Set(parts.flatMap(e => e.evidence_ids))]
+  const active = ['running', 'queued'].includes(run.status)
+  const historical = run.status === 'superseded'
+  const editable = !historical && !run.action
+  const unsaved = draft?.text !== saved?.text
+  const locked = busy || saving || unsaved
+  const undo = previous ?? (run.action?.revision_id || run.action?.kind === 'redirect' ? run : undefined)
+  const reason = run.events.at(-1)?.reason
+
+  useEffect(() => {
+    function select() {
+      const el = article.current
+      const range = window.getSelection()
+      if (!el || !range?.rangeCount || range.isCollapsed || !el.contains(range.anchorNode) || !el.contains(range.focusNode)) {
+        setSelection(undefined)
+        return
+      }
+      const end = range.getRangeAt(0)
+      let length = 0
+      for (const p of el.querySelectorAll('p')) {
+        if (p.contains(end.endContainer)) {
+          const prefix = document.createRange()
+          prefix.selectNodeContents(p)
+          prefix.setEnd(end.endContainer, end.endOffset)
+          setSelection(length + Array.from(prefix.toString()).length)
+          return
+        }
+        length += Array.from(p.textContent ?? '').length + 1
+      }
+    }
+    document.addEventListener('selectionchange', select)
+    return () => document.removeEventListener('selectionchange', select)
+  }, [])
+
+  async function persist(value: Draft) {
+    setSaving(true)
+    try {
+      const result = await saveDraft(run.run_id, value)
+      setSaved(result)
+      setDraft(current => current && { ...current, draft_version: result.draft_version })
+    } catch {
+      setWarning('草稿未保存，请先复制保留你的改文，再核对最新版本。')
+    } finally { setSaving(false) }
+  }
+
+  useEffect(() => {
+    if (!draft || !unsaved || saving || warning || !editable) return
+    const timer = window.setTimeout(() => void persist(draft), 350)
+    return () => window.clearTimeout(timer)
+  })
+  useEffect(() => {
+    if (!unsaved && !saving) return
+    const prevent = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', prevent)
+    return () => window.removeEventListener('beforeunload', prevent)
+  }, [unsaved, saving])
+
+  async function perform(work: () => Promise<void>, retry?: () => void) {
+    setBusy(true)
+    setWarning('')
+    setConflict(undefined)
+    try { await work() }
+    catch (error) {
+      if (error instanceof ReaderConflict && error.details.code === 'history_conflict' && retry) {
+        setConflict({ chapter: error.details.chapter_id ?? run.chapter_id, retry })
+      } else {
+        setWarning(error instanceof ReaderConflict ? error.message : '操作未完成，原文已保留，请重试。')
+      }
+    } finally { setBusy(false) }
+  }
+
+  function act(kind: ReaderAction['kind'], confirmed = false, resolution?: 'from_now') {
+    const target = kind === 'undo' ? undo : run
+    if (!target || locked) return
+    const action: ReaderAction = {
+      kind, request_id: '', stamp: kind === 'undo' ? target.action!.stamp : target.stamp,
+      visible_seq: target === run ? visible : target.draft?.visible_seq ?? 0,
+      draft_version: (target === run ? saved : target.draft)?.draft_version ?? 0,
+      resolution,
+    }
+    if (kind === 'redirect') {
+      action.cut_codepoints = cut
+      action.confirm_prefix = !!cut
+      action.instruction = direction.trim() || undefined
+    }
+    if (uncertain && (kind === 'continue' || kind === 'save' || action.cut_codepoints)) {
+      if (!confirmed) return setConfirmation(action)
+      action.confirm_unverified = true
+    }
+    setConfirmation(undefined)
+    const payload = JSON.stringify(action)
+    if (retryKey.current?.payload !== payload) retryKey.current = { payload, key: crypto.randomUUID() }
+    action.request_id = retryKey.current.key
+    void perform(async () => {
+      const result = await applyAction(target.run_id, action)
+      void queryClient.invalidateQueries({ queryKey: ['project', run.project_id] })
+      if (result.next_run_id) open(result.next_run_id, { ...run, draft: saved, action: result })
+      else if (result.next_chapter_id && result.next_chapter_id !== run.chapter_id) {
+        window.location.assign('/projects/' + run.project_id + '/editor/' + result.next_chapter_id)
+      } else open(target.run_id)
+    }, () => act(kind, confirmed, 'from_now'))
+  }
+
+  function instruct(resolution?: 'from_now') {
+    void perform(async () => {
+      await nextInstruction(run.run_id, direction.trim(), run.stamp.state_version, resolution)
+      setMode(undefined)
+      setDirection('')
+      setWarning('已记下下一章的要求。')
+    }, () => instruct('from_now'))
+  }
+
+  let offset = 0
+  return <>
+    {draft ? <label className="grid gap-3 text-sm">手写草稿
+      <Textarea aria-label="手写草稿" className="min-h-64 font-serif text-lg leading-9" value={draft.text} readOnly={!editable || busy}
+        onSelect={e => {
+          const field = e.currentTarget
+          if (field.selectionStart !== field.selectionEnd) setSelection(Array.from(field.value.slice(0, field.selectionEnd)).length)
+        }}
+        onChange={e => {
+          setDraft({ ...draft, text: e.target.value })
+          setConfirmation(undefined)
+          setConflict(undefined)
+          setCut(undefined)
+        }} />
+    </label> : <article ref={article} className="space-y-5 break-words font-serif text-[1.18rem] leading-[1.95] tracking-wide">
+      {parts.map(event => {
+        const chars = Array.from(event.text ?? '')
+        const n = Math.max(0, (cut ?? 0) - offset)
+        offset += chars.length + 1
+        return <p key={event.seq} className="whitespace-pre-wrap">
+          {n > 0 && <mark className="bg-primary/20 text-foreground">{chars.slice(0, n).join('')}</mark>}{chars.slice(n).join('')}
+        </p>
+      })}
+    </article>}
+    <section className="mt-9 space-y-4 border-t py-5 text-sm">
+      <div role="status" className="space-y-2 leading-6 text-muted-foreground">
+        {historical && <p>已被替代，仅供对照。可复制保留私人草稿。</p>}
+        {run.status === 'cancelled' && <p>已取消生成，已显示的段落仍保留。</p>}
+        {run.status === 'blocked' && <p>{reason === 'configuration' ? '请检查个人模型配置。' :
+          reason === 'conflict' ? '后续内容与资料冲突，已暂停。' : '续写中断，已显示的段落仍保留。'}</p>}
+        {active && <p>正在续写…</p>}
+        {draft && editable && <p>{unsaved || saving ? '手改尚未保存' : '私人草稿已保存'}</p>}
+        {uncertain && <p>本段含未核实内容，请核对后再采纳。</p>}
+        {editable && <p>继续读会保存当前可见的正文，随后打开下一章。</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {editable && (draft?.text ?? generated) && <>
+          <Button disabled={locked} onClick={() => act('continue')}>继续读</Button>
+          <Button variant="outline" disabled={locked} onClick={() => act('save')}>采纳正文</Button>
+          {!draft && <Button variant="outline" disabled={busy} onClick={() => {
+            setConfirmation(undefined)
+            setDraft({ text: generated, draft_version: 0, visible_seq: visible })
+          }}>手改</Button>}
+        </>}
+        {editable && <>
+          <Button variant="outline" disabled={locked} onMouseDown={e => e.preventDefault()}
+            onClick={() => { setCut(selection); setMode('redirect'); setConfirmation(undefined) }}>
+            {selection ? '到这里改走向' : '改走向'}
+          </Button>
+          <Button variant="outline" disabled={locked} onClick={() => { setCut(undefined); setMode('next') }}>下一章要求</Button>
+          <Button variant="ghost" disabled={locked} onClick={() => act('reject')}>放弃候选</Button>
+        </>}
+        {active && <Button variant="outline" disabled={busy} onClick={() => perform(async () => onCancel(await cancelRun(run.run_id)))}>取消生成</Button>}
+        {!historical && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
+        {!historical && !active && (run.status !== 'done' || run.action) &&
+          <Button variant="outline" disabled={locked} onClick={() => perform(async () => {
+            open(await startRun(run.project_id, run.chapter_id, crypto.randomUUID()))
+          })}>重试</Button>}
+        {evidenceIds.map((id, i) => <Button key={id} variant="link" onClick={() => perform(async () =>
+          setSource(await evidence(id, run.project_id)))}>{evidenceIds.length === 1 ? '查看依据' : '查看依据 ' + (i + 1)}</Button>)}
+      </div>
+      {editable && mode && <div className="space-y-3">
+        <label className="grid gap-2">{mode === 'next' ? '下一章要求' : '新的走向'}
+          <Textarea aria-label={mode === 'next' ? '下一章要求' : '新的走向'} maxLength={1000} value={direction} onChange={e => {
+            setDirection(e.target.value); setConfirmation(undefined); setConflict(undefined)
+          }} />
+        </label>
+        <Button disabled={locked || !direction.trim()} onClick={() => mode === 'next' ? instruct() : act('redirect')}>
+          {mode === 'next' ? '记下要求' : cut ? '保留前文并重写' : '重写本段'}
+        </Button>
+        <Button variant="ghost" onClick={() => { setMode(undefined); setCut(undefined); setConfirmation(undefined) }}>取消</Button>
+      </div>}
+      {confirmation && <Button disabled={locked} onClick={() => act(confirmation.kind, true)}>确认采纳未核实内容</Button>}
+      {conflict && <div>与已有情节冲突。
+        <Button variant="link" disabled={locked} onClick={conflict.retry}>从现在改变</Button>
+        <Link to={'/projects/' + run.project_id + '/editor/' + conflict.chapter}>回改旧章</Link>
+      </div>}
+      {warning && <p role="alert">{warning}</p>}
+      {warning && unsaved && draft && <Button disabled={saving} onClick={() => { setWarning(''); void persist(draft) }}>重试保存</Button>}
+    </section>
+    <Dialog open={!!source} onOpenChange={v => { if (!v) setSource(undefined) }}>
+      <DialogContent aria-describedby={undefined}>
+        <DialogTitle>{source?.title} · {source?.edition}</DialogTitle>
+        <p>{source?.location}</p><blockquote className="whitespace-pre-wrap font-serif">{source?.quote}</blockquote>
+      </DialogContent>
+    </Dialog>
+  </>
+}

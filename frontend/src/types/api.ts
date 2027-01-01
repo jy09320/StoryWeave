@@ -32,6 +32,7 @@ export interface ProjectAssetAICharacterResult {
 }
 
 export interface Chapter {
+  state_version?: number | null
   id: string
   project_id: string
   title: string
@@ -105,6 +106,7 @@ export interface Project {
 }
 
 export interface ProjectDetail extends Project {
+  state_version?: number | null
   chapters: Chapter[]
   project_characters: ProjectCharacter[]
   world_setting: WorldSetting | null
@@ -152,6 +154,7 @@ export interface ProjectDraftResult {
 }
 
 export interface ChapterPayload {
+  expected_version?: number
   project_id: string
   title: string
   order_index?: number
@@ -161,6 +164,7 @@ export interface ChapterPayload {
 }
 
 export interface ChapterUpdatePayload {
+  expected_version?: number
   title?: string
   order_index?: number
   content?: string | null
@@ -256,6 +260,7 @@ export interface ChapterVersion {
 }
 
 export interface ChapterMemory {
+  state_version?: number | null
   id: string
   chapter_id: string
   summary_short: string | null
@@ -272,6 +277,7 @@ export interface ChapterMemory {
 }
 
 export interface ChapterMemoryUpdatePayload {
+  expected_version?: number
   summary_short?: string | null
   summary_long?: string | null
   key_events?: Record<string, unknown>[]

@@ -6,6 +6,7 @@ import { PaperPlaneRight, Spinner } from '@phosphor-icons/react'
 import { ToolResultCard } from '@/components/tool-result-card'
 import { sendUnifiedAssistantMessage, applyChapters } from '@/services/ai'
 import { applyCharacterPatch, applyWorldSettingPatch } from '@/services/project-asset-ai'
+import { queryClient } from '@/lib/query-client'
 import { toast } from 'sonner'
 import type { ToolCallResult, ApplyAction } from '@/types/api'
 
@@ -15,13 +16,15 @@ interface Message {
   content: string
   toolCalls?: ToolCallResult[]
   applyActions?: ApplyAction[]
+  version?: number
 }
 
 interface UnifiedAssistantPanelProps {
   projectId: string
+  stateVersion?: number
 }
 
-export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps) {
+export function UnifiedAssistantPanel({ projectId, stateVersion }: UnifiedAssistantPanelProps) {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -57,6 +60,7 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
         content: response.reply,
         toolCalls: response.tool_calls,
         applyActions: response.apply_actions,
+        version: stateVersion,
       }
       setMessages(prev => [...prev, assistantMessage])
     } catch (error) {
@@ -66,7 +70,7 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
     }
   }
 
-  const handleApply = async (action: ApplyAction) => {
+  const handleApply = async (action: ApplyAction, version?: number) => {
     setApplyingAction(JSON.stringify(action))
     try {
       if (action.action_type === 'create_character' || action.action_type === 'update_character') {
@@ -76,11 +80,12 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
         await applyWorldSettingPatch(projectId, { patch: action.data.patch as any })
         toast.success('世界观已更新')
       } else if (action.action_type === 'create_chapters') {
-        await applyChapters(projectId, { chapters: action.data.chapters as any[] })
+        await applyChapters(projectId, { chapters: action.data.chapters as any[] }, version)
+        await queryClient.invalidateQueries({ queryKey: ['project', projectId] })
         toast.success('章节已创建')
       }
     } catch (error) {
-      toast.error('应用写入失败')
+      toast.error(error instanceof Error ? error.message : '应用写入失败')
     } finally {
       setApplyingAction(null)
     }
@@ -99,7 +104,7 @@ export function UnifiedAssistantPanel({ projectId }: UnifiedAssistantPanelProps)
                     key={i}
                     toolCall={tc}
                     applyAction={msg.applyActions?.[i]}
-                    onApply={handleApply}
+                    onApply={action => handleApply(action, msg.version)}
                     isApplying={applyingAction === JSON.stringify(msg.applyActions?.[i])}
                   />
                 ))}
