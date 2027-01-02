@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.project import AIGenerateRequest
 
+ReadingMode = Literal["serial", "short"]
+
 
 class ReadingGenerateRequest(AIGenerateRequest):
     cursor: int | None = Field(default=None, ge=0)
@@ -32,6 +34,7 @@ class ContextStamp(BaseModel):
 
 class StartRun(StoryPoint):
     model_config = ConfigDict(extra="forbid")
+    mode: ReadingMode = "serial"
     request_id: str = Field(min_length=1, max_length=128)
 
 
@@ -42,7 +45,7 @@ class ReaderEvent(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     review_status: Literal["pending", "checked", "unverified", "blocked", "cancelled"] = "pending"
     reason: Literal["conflict", "interrupted", "configuration", "credentials", "quota",
-                    "model", "throttled", "connection"] | None = None
+                    "model", "throttled", "connection", "incomplete"] | None = None
 
 
 class ReviewPosition(BaseModel):
@@ -95,6 +98,7 @@ class ActionResult(BaseModel):
 
 
 class RunView(BaseModel):
+    mode: ReadingMode = "serial"
     run_id: str
     status: str
     project_id: str
@@ -133,6 +137,7 @@ class ReadingAsset(BaseModel):
 
 
 class ReadingContext(BaseModel):
+    mode: ReadingMode = "serial"
     assets: list[ReadingAsset] = Field(default_factory=list)
     opening: str | None = None
     stamp: ContextStamp

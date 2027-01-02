@@ -374,8 +374,11 @@ def _receipt(asset):
 async def claim_import(db, owner, project_id, raw, data: ApplyAsset):
     # Serialize account-local request IDs in the same order as story creation.
     await db.execute(select(User.id).where(User.id == owner).with_for_update())
+    fields = data.model_dump()
+    if data.story and data.story.mode == "serial":
+        fields["story"].pop("mode")  # Match pre-mode import receipts.
     fingerprint = hashlib.sha256(json.dumps(
-        [project_id, hashlib.sha256(raw).hexdigest(), data.model_dump()], sort_keys=True
+        [project_id, hashlib.sha256(raw).hexdigest(), fields], sort_keys=True
     ).encode()).hexdigest()
     previous = await db.scalar(select(ProjectAsset).filter_by(owner_id=owner, request_id=data.request_id))
     if not previous:

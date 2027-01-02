@@ -233,7 +233,8 @@ async def create_project(
     return project
 
 
-async def prepare_project(db: AsyncSession, owner_id: str, data: ProjectCreate) -> tuple[Project, Chapter]:
+async def prepare_project(db: AsyncSession, owner_id: str, data: ProjectCreate, *,
+                          single_chapter: bool = False) -> tuple[Project, Chapter]:
     """Create the project and starter chapters in the caller's transaction."""
     project_payload = data.model_dump(exclude={"ai_draft"})
     if data.ai_draft and not project_payload.get("description"):
@@ -246,7 +247,8 @@ async def prepare_project(db: AsyncSession, owner_id: str, data: ProjectCreate) 
     world_setting = WorldSetting(project_id=project.id, **_build_world_setting_payload(data))
     db.add(world_setting)
 
-    chapters = [Chapter(project_id=project.id, **payload) for payload in _build_starter_chapters(data)]
+    starter = [{"title": data.title, "order_index": 1}] if single_chapter else _build_starter_chapters(data)
+    chapters = [Chapter(project_id=project.id, **payload) for payload in starter]
     db.add_all(chapters)
     await db.flush()
     return project, chapters[0]

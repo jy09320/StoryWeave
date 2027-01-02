@@ -38,7 +38,11 @@ class CanonRevision(Base):
 
 class ProjectBinding(Base):
     __tablename__ = "project_bindings"
-    __table_args__ = (CheckConstraint("project_only = (revision_id IS NULL)", name="binding_pin_mode"),)
+    __table_args__ = (
+        CheckConstraint("project_only = (revision_id IS NULL)", name="binding_pin_mode"),
+        CheckConstraint("mode IN ('serial', 'short')", name="binding_story_mode"),
+    )
+    mode: Mapped[str] = mapped_column(String(8), default="serial", server_default="serial")
     project_only: Mapped[bool] = mapped_column(default=False, server_default="false")
     asset_epoch: Mapped[int] = mapped_column(default=0, server_default="0")
 

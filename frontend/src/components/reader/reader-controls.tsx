@@ -20,6 +20,7 @@ const blockedHints = {
   connection: '连接失败或超时，请检查连接和 Base URL。',
   conflict: '后续内容与资料冲突，已暂停。',
   interrupted: '续写中断，已显示的段落仍保留。',
+  incomplete: '短篇尚未完成。可以重试，或手改补齐结尾后保存全文。',
 }
 
 interface Props {
@@ -94,6 +95,8 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
   const evidenceIds = [...new Set(parts.flatMap(e => e.evidence_ids))]
   const active = !outOfDate && ['running', 'queued'].includes(run.status)
   const historical = run.status === 'superseded'
+  const short = run.mode === 'short'
+  const unfinished = short && (run.status !== 'done' || visible < run.last_seq - 1) && !saved?.draft_version
   const editable = !historical && !outOfDate && !run.action
   const unsaved = draft?.text !== saved?.text
   const locked = busy || saving || unsaved
@@ -162,7 +165,7 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
     } finally { setBusy(false) }
   }
 
-  function act(kind: ReaderAction['kind'], confirmed = false, resolution?: 'from_now') {
+  function act(kind: ReaderAction['kind'], confirmed = false, resolution?: 'from_now', retryWhole = false) {
     const target = kind === 'undo' ? undo : run
     if (!target || locked) return
     const action: ReaderAction = {
@@ -171,7 +174,7 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
       draft_version: (target === run ? saved : target.draft)?.draft_version ?? 0,
       resolution,
     }
-    if (kind === 'redirect') {
+    if (kind === 'redirect' && !retryWhole) {
       action.cut_codepoints = cut
       action.confirm_prefix = !!cut
       action.instruction = direction.trim() || undefined
@@ -241,12 +244,14 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
           : active && <p>{parts.length ? '正在续写…' : '正在准备第一段…'}</p>}
         {draft && editable && <p>{unsaved || saving ? '手改尚未保存' : '私人草稿已保存'}</p>}
         {uncertain && <p>本段含未核实内容，请核对后再采纳。</p>}
-        {editable && <p>继续读会保存当前可见的正文，随后打开下一章。</p>}
+        {editable && !short && <p>继续读会保存当前可见的正文，随后打开下一章。</p>}
       </div>
       <div className="flex flex-wrap gap-2">
         {editable && (draft?.text ?? generated) && <>
-          <Button disabled={locked} onClick={() => act('continue')}>继续读</Button>
-          <Button variant="outline" disabled={locked} onClick={() => act('save')}>采纳正文</Button>
+          {!short && <Button disabled={locked} onClick={() => act('continue')}>继续读</Button>}
+          <Button variant={short ? 'default' : 'outline'} disabled={locked || unfinished} onClick={() => act('save')}>
+            {short ? '保存全文' : '采纳正文'}
+          </Button>
           {!draft && <Button variant="outline" disabled={busy} onClick={() => {
             setConfirmation(undefined)
             setDraft({ text: generated, draft_version: 0, visible_seq: visible })
@@ -257,15 +262,18 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
             onClick={() => { setCut(selection); setMode('redirect'); setConfirmation(undefined) }}>
             {selection ? '到这里改走向' : '改走向'}
           </Button>
-          <Button variant="outline" disabled={locked} onClick={() => { setCut(undefined); setMode('next') }}>下一章要求</Button>
+          {!short && <Button variant="outline" disabled={locked}
+            onClick={() => { setCut(undefined); setMode('next') }}>下一章要求</Button>}
           <Button variant="ghost" disabled={locked} onClick={() => act('reject')}>放弃候选</Button>
         </>}
         {active && <Button variant="outline" disabled={busy} onClick={() => perform(onCancel)}>取消生成</Button>}
         {!historical && !outOfDate && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
-        {!historical && !active && (outOfDate || run.status !== 'done' || run.action) &&
+        {short && editable && !active && run.status !== 'done' &&
+          <Button variant="outline" disabled={locked} onClick={() => act('redirect', false, undefined, true)}>重试</Button>}
+        {!historical && !active && (outOfDate || (short ? run.action?.kind === 'reject' : run.status !== 'done' || run.action)) &&
           <Button variant="outline" disabled={locked} onClick={() => perform(async () => {
             if (!(await getAIRuntimeSettings()).api_key_masked) return setSetup(true)
-            open(await startRun(run.project_id, run.chapter_id, crypto.randomUUID()))
+            open(await startRun(run.project_id, run.chapter_id, crypto.randomUUID(), undefined, run.mode))
           })}>{outOfDate ? '重新试读' : '重试'}</Button>}
         {!historical && <Button variant="link" onClick={() => setSetup(true)}>配置模型</Button>}
         {evidenceIds.map((id, i) => <Button key={id} variant="link" onClick={() => setSource(id)}>

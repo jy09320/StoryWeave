@@ -16,11 +16,17 @@ from app.models.canon import (
 from app.models.project import Chapter, Project
 from app.models.reading import ProjectAsset, ProjectAssetEntry, ReaderInstruction, StoryHead, StoryRevision
 from app.schemas.canon import AssetItem, AssetVisibility
-from app.schemas.reading import ContextStamp, ReadingAsset, ReadingContext, ReadingFact, StoryPoint
+from app.schemas.reading import ContextStamp, ReadingAsset, ReadingContext, ReadingFact, ReadingMode, StoryPoint
 from app.services.canon_ingest import lineage
 from app.services.canon_refresh import source_epoch
 
 CONTEXT_CHARS = 6000
+SHORT_MAX_CHARS = 2400
+SHORT_END = "【全文完】"
+SHORT_WRITER_PROMPT = f"""你是短篇小说作者。根据读者的梗或 AU 和允许使用的资料，写完一篇单章短篇。
+有正文承接点时只写后续，不重复前文。人物行动和对白遵守视角、时间与知情范围。
+每段独占一行。只输出正文，不输出标题、大纲、分析、章节编号或预告。
+完成收束后另起一行准确输出 {SHORT_END}，之后立即停止。尚未收束时禁止输出该标记。"""
 # T2 keeps literal names until they can be resolved. A clause parsed into
 # the subject of a fate rule is never a reliable name.
 _COMPOUND = re.compile(r"以为|认为|相信|得知|知道|希望|想让|觉得|听说|误会|先|然后|再让|最终|将来|最后|以后|下一章|之前|之后|幸存|遇难|失踪|活下来")
@@ -335,7 +341,8 @@ async def _assets(db, owner, ctx, subjects, cutoff, chapter, empty_first):
 
 
 
-async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) -> ReadingContext:
+async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint, *,
+                          mode: ReadingMode = "serial") -> ReadingContext:
     chapters = active_chapters(point.project_id)
     active = chapters.c
     position = (
@@ -377,10 +384,10 @@ async def resolve_context(db: AsyncSession, owner_id: str, point: StoryPoint) ->
         .order_by(active.order_index, active.id)
     )
     texts = [t for t in prior if t] + [plain[:cursor]]
-    ctx = ReadingContext(stamp=stamp, point=point.model_copy(update={"cursor": cursor}),
+    ctx = ReadingContext(mode=mode, stamp=stamp, point=point.model_copy(update={"cursor": cursor}),
                          instructions=[item.text for item in instructions],
                          title=row.title or row.story_title, edition=row.edition or "", tail="\n".join(texts[-2:]).strip())
-    if row.project_only and row.premise and not point.pov_id:
+    if (row.project_only or mode == "short") and row.premise and not point.pov_id:
         ctx.instructions.insert(0, row.premise)
     cutoff = row.canon_cutoff or 0
     if row.divergence_at is not None:
@@ -424,6 +431,12 @@ def reading_prompt(ctx: ReadingContext) -> str:
         "本章写作要求（不得改变已发生的事实或角色知情范围）": ctx.instructions,
         "正文承接点": ctx.tail,
     }
+    if ctx.mode == "short":
+        payload["短篇目标"] = (
+            f"本次新增正文以 1000 至 1600 字为目标，最多 {SHORT_MAX_CHARS} 字。"
+            "在这一章内完成起因、推进、转折和收束，已有开篇直接承接。"
+            "回应读者的核心愿望，回收核心伏笔，写出明确结尾，不留待续或下一章预告。"
+        )
     if ctx.assets:
         payload["本篇私设（只作参考，仅 locked 为真时约束本篇，不能作为原作证据或据此判定 OOC）"] = [
             item.model_dump() for item in ctx.assets

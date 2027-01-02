@@ -6,7 +6,13 @@ An open-source fanfiction writing tool. Self-host Ouki and bring your own model 
 
 ## 📖 Project Overview
 
-Use the current editor to develop characters, draft chapters and revise scenes. Self-hosted installs can enable the reader. Character card imports and short story mode are on the [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md). The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
+Use the editor to develop characters, draft chapters and revise scenes. Self-hosted installs can enable the reader and import character cards and world books. The [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md) covers the upcoming workspace mode selector and export. The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
+
+## Single-chapter stories (API)
+
+Set `"mode": "short"` on `POST /api/canon/stories` or inside `selection.story` on `POST /api/canon/assets/apply`. Put your premise in `wish`. Start generation with `POST /api/reading/runs` using the returned project and chapter IDs. Runs inherit the project's mode by default. Existing projects default to `serial`. Reuse the original request ID and mode for a network retry.
+
+The reader checks for an end signal, closing punctuation and obvious sequel teasers. A missing signal may flag a complete story as unfinished. Retry or edit the draft, review the ending and choose **保存全文**. Saving a short story never starts another chapter.
 
 ## Check and edit while reading
 

@@ -59,20 +59,21 @@ async def _prepare_story(db, owner_id, data):
     rules = parse_wish(data)
     project, first = await prepare_project(
         db, owner_id, ProjectCreate(title=data.title, type="fanfiction",
-                                    source_work=data.title if choice else None, premise=data.wish)
+                                    source_work=data.title if choice else None, premise=data.wish),
+        single_chapter=data.mode == "short",
     )
     binding = ProjectBinding(project_id=project.id, revision_id=choice.revision_id if choice else None,
-                             project_only=data.project_only,
+                             project_only=data.project_only, mode=data.mode,
                              canon_cutoff=data.canon_cutoff or 0, divergence_at=data.divergence_at, state_version=0)
     db.add(binding)
     for rule in rules:
         rule.project_id = project.id
     db.add_all(rules)
     result = StoryStart(project_id=project.id, chapter_id=first.id, revision_id=binding.revision_id,
-                        project_only=data.project_only, state_version=binding.state_version,
+                        project_only=data.project_only, state_version=binding.state_version, mode=data.mode,
                         lookup_pending=bool(choice and choice.status == "empty"))
     db.add(StoryStartRequest(owner_id=owner_id, request_id=data.request_id, payload_hash=payload_hash(data),
-                             **result.model_dump()))
+                             **result.model_dump(exclude={"mode"})))
     if choice:
         await queue_initial_lookup(db, owner_id, choice)
     await db.flush()

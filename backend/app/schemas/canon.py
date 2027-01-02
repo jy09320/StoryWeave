@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.reading import ReadingMode
+
 
 class AssetItem(BaseModel):
     path: str
@@ -57,6 +59,7 @@ class AssetVisibility(BaseModel):
 
 
 class NewAssetStory(BaseModel):
+    mode: ReadingMode = "serial"
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00]+$")
     wish: str = Field(min_length=1, max_length=4000, pattern=r"^[^\x00]+$")
@@ -79,6 +82,7 @@ class AssetReceipt(BaseModel):
 
 
 class StartStory(BaseModel):
+    mode: ReadingMode = "serial"
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     title: str = Field(min_length=1, max_length=200)
@@ -92,6 +96,7 @@ class StartStory(BaseModel):
 
 
 class StoryStart(BaseModel):
+    mode: ReadingMode = "serial"
     model_config = ConfigDict(from_attributes=True)
 
     project_id: str
@@ -210,6 +215,7 @@ class EvidenceReference(BaseModel):
 
 
 class StoryState(BaseModel):
+    mode: ReadingMode = "serial"
     title: str
     edition: str
     versions: list[VersionOption]

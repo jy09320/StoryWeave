@@ -62,8 +62,11 @@ async def resolve_revision(db: AsyncSession, owner_id: str, data: StartStory) ->
 
 
 def payload_hash(data: StartStory) -> str:
-    # Preserve request hashes created before project-only starts existed.
-    return hashlib.sha256(data.model_dump_json(exclude=set() if data.project_only else {"project_only"}).encode()).hexdigest()
+    # Old serial requests predate both optional fields.
+    omit = set() if data.project_only else {"project_only"}
+    if data.mode == "serial":
+        omit.add("mode")
+    return hashlib.sha256(data.model_dump_json(exclude=omit).encode()).hexdigest()
 
 
 async def replay_start(db: AsyncSession, owner_id: str, data: StartStory) -> StoryStart | None:
@@ -84,7 +87,7 @@ async def replay_start(db: AsyncSession, owner_id: str, data: StartStory) -> Sto
         raise HTTPException(404, "Story not found")
     if receipt.payload_hash != payload_hash(data):
         raise HTTPException(409, "Request ID already used with different story details")
-    return StoryStart.model_validate(receipt)
+    return StoryStart.model_validate(receipt).model_copy(update={"mode": data.mode})
 
 
 _NAME = r"([\w·]{1,26}?)"

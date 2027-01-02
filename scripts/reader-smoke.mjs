@@ -677,8 +677,49 @@ async function test_preview_assets(page, origin) {
   assert.deepEqual(errors, [])
 }
 
+async function test_resume_short(page, origin) {
+  const button = name => page.getByRole('button', { name, exact: true })
+  const actions = [], unexpected = []
+  const short = { run_id: 'unfinished', mode: 'short', project_id: 'p', chapter_id: 'c1', stamp, last_seq: 3,
+    status: 'blocked', events: [first, { seq: 3, kind: 'blocked', reason: 'incomplete', evidence_ids: [] }] }
+  page.setDefaultTimeout(8000)
+  await page.addInitScript(() => localStorage.setItem('sw_token', 'one'))
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (!url.pathname.startsWith('/api/')) return url.origin === origin ? route.continue() : route.abort()
+    const path = url.pathname.slice(4)
+    const send = json => route.fulfill({ json })
+    if (path === '/auth/me') return send({ id: 'one', email: 'reader@example.test', is_active: true })
+    if (path === '/reading/capabilities') return send({ enabled: true })
+    if (path === '/ai/runtime-settings') return send({ api_key_masked: '****' })
+    if (path === '/projects/p') return send({ ...project, chapters: [chapters[0]] })
+    if (path === '/canon/stories/p') return send({ ...stamp, mode: 'short', candidate_revision_ids: [] })
+    if (path.endsWith('/resume')) return send({ run_id: 'unfinished', chapter_id: 'c1' })
+    if (path === '/reading/runs/unfinished') return send(short)
+    if (path === '/reading/runs/rewrite') return send({ ...short, run_id: 'rewrite', status: 'done',
+      events: [first, { seq: 3, kind: 'done', evidence_ids: [] }] })
+    if (path.endsWith('/actions')) {
+      actions.push(req.postDataJSON())
+      return send({ kind: actions.at(-1).kind, stamp, next_run_id: actions.length === 1 ? 'rewrite' : null })
+    }
+    if (req.method() !== 'GET') unexpected.push(path)
+    return send({})
+  })
+  await page.goto(origin + '/projects/p/read')
+  await page.getByText(/短篇尚未完成/).waitFor()
+  assert.equal(await button('继续读').count(), 0)
+  assert.equal(await button('下一章要求').count(), 0)
+  assert.ok(await button('保存全文').isDisabled())
+  await button('重试').click()
+  await button('保存全文').click()
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/rewrite/actions')), button('确认采纳未核实内容').click()])
+  assert.deepEqual(actions.map(a => a.kind), ['redirect', 'save'])
+  assert.equal(actions[1].confirm_unverified, true)
+  assert.deepEqual(unexpected, [])
+}
+
 const mode = process.argv[2]
-assert.ok(['reader-flow', 'byok', 'reader-library', 'reader-assets'].includes(mode))
+assert.ok(['reader-flow', 'byok', 'reader-library', 'reader-assets', 'reader-short'].includes(mode))
 await mkdir(dir, { recursive: true })
 process.env.VITE_API_BASE_URL = '/api'
 const server = await createServer({ root: resolve('frontend'), server: { host: '127.0.0.1', port: 0, open: false } })
@@ -688,6 +729,7 @@ try {
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
   const scenario = { 'reader-flow': test_continue_after_intervention, byok: test_byok,
+    'reader-short': test_resume_short,
     'reader-assets': test_preview_assets,
     'reader-library': test_switch_account_and_start_another_story }[mode]
   await scenario(page, server.resolvedUrls.local[0].replace(/\/$/, ''))

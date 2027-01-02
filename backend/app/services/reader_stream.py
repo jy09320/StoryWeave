@@ -22,6 +22,7 @@ from app.services.canon_refresh import _epoch
 from app.services.continuity_checker_service import continuity_checker_service as checker
 from app.services.draft_reviser_service import spot_fix
 from app.services.reading_context import (
+    SHORT_END, SHORT_MAX_CHARS, SHORT_WRITER_PROMPT,
     WRITER_SYSTEM_PROMPT, model_facts, reading_bundle, reading_prompt, resolve_context, writer_prompt,
 )
 
@@ -32,16 +33,28 @@ MAX_BATCH_CHARS = 600
 _FATES = {"幸存": "幸存", "活下来": "幸存", "遇难": "遇难", "死去": "遇难", "失踪": "失踪"}
 
 
-async def _paragraphs(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+async def _paragraphs(stream: AsyncIterator[str], *, short=False) -> AsyncIterator[str]:
     tail = ""
     async for chunk in stream:
         *complete, tail = re.split(r"[\r\n]", tail + chunk)
+        if short and len(tail) > SHORT_MAX_CHARS + len(SHORT_END):
+            raise _IncompleteShort()
         for line in complete:
             if line.strip():
                 yield line.strip()
     # Only normal exhaustion is a valid final paragraph boundary.
     if tail.strip():
         yield tail.strip()
+
+
+class _IncompleteShort(Exception):
+    """The stream ended without a trustworthy end of story."""
+
+
+def _closed_ending(text: str) -> bool:
+    body = text.rstrip("”’」』）》\"'）】")
+    return body.endswith(tuple("。！？.!?…")) and not re.search(
+        r"(?:未完待续|下(?:一)?章(?:继续|再见|预告)?|下回分解|敬请期待|待续|to be continued)[。！？.!?…\s]*$", body, re.I)
 
 
 def _asserts_identity(text: str, name: str) -> bool:
@@ -118,13 +131,31 @@ async def _ready_batches(stream, ctx, guard):
         nonlocal writer_error
         try:
             first = True
-            async for text in _paragraphs(stream):
+            short = ctx.mode == "short"
+            ended = False
+            size = 0
+            async for text in _paragraphs(stream, short=short):
+                if short:
+                    if ended:
+                        raise _IncompleteShort()
+                    if text.endswith(SHORT_END):
+                        ended = True
+                        text = text.removesuffix(SHORT_END).rstrip()
+                        if not text:
+                            continue
+                    if SHORT_END in text or any(text.endswith(SHORT_END[:n]) for n in range(1, len(SHORT_END))):
+                        raise _IncompleteShort()
                 if first:
                     text = _without_echo(text, ctx.tail)
                     if not text:
                         continue
                     first = False
+                size += len(text)
+                if short and size > SHORT_MAX_CHARS:
+                    raise _IncompleteShort()
                 await queue.put(text)
+            if short and not ended:
+                raise _IncompleteShort()
         except Exception as exc:
             writer_error = exc
             await queue.put(exc)
@@ -208,8 +239,9 @@ async def _check_paragraph(seq, text, ctx, bundle, runtime, guard, report):
     return ReaderEvent(seq=seq, kind="segment", text=text, evidence_ids=evidence, review_status="checked")
 
 
-def _interrupted(seq: int) -> ReaderEvent:
-    return ReaderEvent(seq=seq, kind="blocked", review_status="blocked", reason="interrupted")
+def _interrupted(seq: int, mode="serial") -> ReaderEvent:
+    return ReaderEvent(seq=seq, kind="blocked", review_status="blocked",
+                       reason="incomplete" if mode == "short" else "interrupted")
 
 
 async def checked_segments(
@@ -221,12 +253,17 @@ async def checked_segments(
     seq = 1
     yield ReaderEvent(seq=seq, kind="progress")
     unverified = False
+    delivered = 0
     try:
         async with aclosing(_ready_batches(stream, context, guard)) as batches:
             async for group, before_call in batches:
                 reports = await _reviews(group, context, bundle, runtime_config, before_call)
                 for i, text in enumerate(group):
                     event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, before_call, reports[i])
+                    if context.mode == "short" and event.text:
+                        delivered += len(event.text)
+                        if delivered > SHORT_MAX_CHARS or SHORT_END in event.text:
+                            raise _IncompleteShort()
                     seq = event.seq
                     yield event
                     if event.kind == "blocked":
@@ -238,13 +275,15 @@ async def checked_segments(
                         reports[i + 1:] = await _reviews(group[i + 1:], context, bundle, runtime_config, before_call)
     except Exception as exc:
         reason = failure_kind(exc)
-        if reason in {"credentials", "quota", "model", "throttled", "connection"}:
+        if context.mode == "short" and reason == "connection":
+            yield _interrupted(seq + 1, context.mode)
+        elif reason in {"credentials", "quota", "model", "throttled", "connection"}:
             yield ReaderEvent(seq=seq + 1, kind="blocked", review_status="blocked", reason=reason)
         else:
-            yield _interrupted(seq + 1)
+            yield _interrupted(seq + 1, context.mode)
         return
-    if seq == 1:
-        yield _interrupted(seq + 1)
+    if seq == 1 or (context.mode == "short" and not _closed_ending(recent[-1])):
+        yield _interrupted(seq + 1, context.mode)
     else:
         yield ReaderEvent(seq=seq + 1, kind="done", review_status="unverified" if unverified else "checked")
 
@@ -287,13 +326,20 @@ async def start_run(db: AsyncSession, owner_id: str, request: StartRun) -> str:
     if not settings.OUKI_READER_ENABLED:
         raise HTTPException(403, "Reader disabled")
     payload = request.model_dump(exclude={"request_id"})
+    if request.mode == "serial":
+        default = await db.scalar(select(ProjectBinding.mode).join(Project, Project.id == ProjectBinding.project_id)
+                                  .where(Project.id == request.project_id, Project.owner_id == owner_id))
+        if default == "short":
+            if "mode" in request.model_fields_set:
+                raise HTTPException(409, "短篇作品不能按连载发起")
+            payload["mode"] = default
     if request.opening_id is None:
         payload.pop("opening_id")
     run_id = await reading_jobs.enqueue(db, "reader", owner_id, request.request_id, payload)
     if await db.get(ReadingRun, run_id):
         await owned_run(db, owner_id, run_id)
         return run_id
-    ctx = await resolve_context(db, owner_id, StoryPoint(**payload))
+    ctx = await resolve_context(db, owner_id, StoryPoint(**payload), mode=payload["mode"])
     db.add(ReadingRun(id=run_id, owner_id=owner_id, project_id=request.project_id,
                       chapter_id=request.chapter_id, snapshot=ctx.model_dump(mode="json")))
     await db.flush()
@@ -321,6 +367,7 @@ async def read_run(db: AsyncSession, owner_id: str, run_id: str, *, after=0, lim
         result = await db.scalar(select(ReaderReceipt.result).filter_by(run_id=run_id)
                                  .order_by((ReaderReceipt.result["kind"].as_string() == "undo").desc()))
     return RunView(run_id=run_id, status=run.status, project_id=run.project_id, chapter_id=run.chapter_id,
+                   mode=run.snapshot.get("mode", "serial"),
                    stamp=run.snapshot["stamp"], last_seq=run.last_seq, events=events, action=result,
                    draft=draft_view(draft) if draft else None)
 
@@ -362,10 +409,12 @@ async def _produce(job, context, config):
     async def guard():
         await _check_attempt(job)
 
+    short = context.mode == "short"
+    prompt = reading_prompt(context)
     stream = ai_service.generate_plain_text_stream(
-        None, text=writer_prompt(reading_prompt(context), "每段独占一行。直接写下一句，禁止复述承接点。", {}),
-        instruction=WRITER_SYSTEM_PROMPT, runtime_config=config, retry=False,
-        **writer_options({"owner_id": job.owner_id}),
+        None, text=prompt if short else writer_prompt(prompt, "每段独占一行。直接写下一句，禁止复述承接点。", {}),
+        instruction=SHORT_WRITER_PROMPT if short else WRITER_SYSTEM_PROMPT, runtime_config=config, retry=False,
+        **writer_options({"owner_id": job.owner_id, "max_tokens": 4000 if short else 2000}),
     )
     checked = checked_segments(stream, context, runtime_config=config, guard=guard)
     async with aclosing(stream), aclosing(checked) as events:
@@ -385,7 +434,7 @@ async def _failed(db, job):
     """Called only with the failed queue row locked, including on lease exhaustion."""
     run = await db.scalar(select(ReadingRun).filter_by(id=job.id, owner_id=job.owner_id).with_for_update())
     if run and run.status not in TERMINAL:
-        _append(db, run, _interrupted(run.last_seq + 1))
+        _append(db, run, _interrupted(run.last_seq + 1, run.snapshot.get("mode")))
 
 
 @reading_jobs.register("reader", timeout=185, on_failure=_failed)
@@ -400,7 +449,7 @@ async def generate_run(db: AsyncSession, job: ReadingJob) -> dict:
         return {}
     if run.last_seq:
         # Never splice a new generation onto a committed prefix after a crash.
-        await _publish(job, _interrupted(run.last_seq + 1))
+        await _publish(job, _interrupted(run.last_seq + 1, context.mode))
         return {}
 
     try:
@@ -410,7 +459,7 @@ async def generate_run(db: AsyncSession, job: ReadingJob) -> dict:
         await _publish(job, ReaderEvent(seq=1, kind="blocked", review_status="blocked", reason="configuration"))
         return {}
     except Exception:
-        await _publish(job, _interrupted(1))
+        await _publish(job, _interrupted(1, context.mode))
         return {}
     task = asyncio.create_task(_produce(job, context, config))
     try:
@@ -427,7 +476,7 @@ async def generate_run(db: AsyncSession, job: ReadingJob) -> dict:
         async with async_session() as read:
             run = await owned_run(read, job.owner_id, job.id)
         if run.status not in TERMINAL:
-            await _publish(job, _interrupted(run.last_seq + 1))
+            await _publish(job, _interrupted(run.last_seq + 1, context.mode))
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

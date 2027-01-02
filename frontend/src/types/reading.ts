@@ -1,4 +1,7 @@
+export type ReadingMode = 'serial' | 'short'
+
 export interface StartStory {
+  mode?: ReadingMode
   title: string
   wish: string
   edition?: string
@@ -9,6 +12,7 @@ export interface StartStory {
 }
 
 export interface StoryStart {
+  mode?: ReadingMode
   project_id: string
   chapter_id: string
   revision_id: string | null
@@ -38,7 +42,7 @@ export interface ReaderEvent {
   kind: 'progress' | 'segment' | 'unverified' | 'blocked' | 'cancelled' | 'done'
   text?: string | null
   evidence_ids: string[]
-  reason?: 'conflict' | 'interrupted' | 'configuration' | 'credentials' | 'quota' | 'model' | 'throttled' | 'connection' | null
+  reason?: 'conflict' | 'interrupted' | 'incomplete' | 'configuration' | 'credentials' | 'quota' | 'model' | 'throttled' | 'connection' | null
 }
 
 export interface Position {
@@ -75,6 +79,7 @@ export interface ActionResult {
 }
 
 export interface Run {
+  mode?: ReadingMode
   run_id: string
   chapter_id: string
   project_id: string

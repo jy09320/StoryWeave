@@ -153,7 +153,7 @@ async def story_state(db: AsyncSession, owner_id: str, project_id: str) -> Story
     if binding.project_only:
         return StoryState(title=await db.scalar(select(Project.title).filter_by(id=project_id)), edition="",
                           versions=[], references=[], project_references=[], library_id=None, revision_id=None,
-                          project_only=True, openings=openings, state_version=binding.state_version,
+                          project_only=True, openings=openings, state_version=binding.state_version, mode=binding.mode,
                           source_epoch=binding.asset_epoch, lookup_job_id=None, candidate_revision_ids=[])
     library = await _library(db, owner_id, binding.revision_id)
     job = await _initial_job(db, owner_id, binding.revision_id)
@@ -185,7 +185,7 @@ async def story_state(db: AsyncSession, owner_id: str, project_id: str) -> Story
                       project_references=project_refs,
                       versions=[VersionOption(revision_id=rid, status=status) for rid, status in versions],
                       library_id=library.id, revision_id=binding.revision_id, state_version=binding.state_version,
-                      openings=openings,
+                      openings=openings, mode=binding.mode,
                       source_epoch=binding.asset_epoch + await _epoch(db, owner_id, project_id, library.id, binding.revision_id),
                       lookup_job_id=job.id if job else None,
                       candidate_revision_ids=list(candidates))
@@ -273,7 +273,7 @@ async def switch_revision(
     if not chapter_id:
         raise HTTPException(409, "No chapter in this project")
     job = await _initial_job(db, owner_id, binding.revision_id)
-    return StoryStart(project_id=project_id, chapter_id=chapter_id, revision_id=binding.revision_id,
+    return StoryStart(project_id=project_id, chapter_id=chapter_id, revision_id=binding.revision_id, mode=binding.mode,
                       state_version=binding.state_version, lookup_pending=bool(job and job.status in ("queued", "running")))
 
 

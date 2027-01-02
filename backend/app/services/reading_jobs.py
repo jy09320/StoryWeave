@@ -47,7 +47,10 @@ async def enqueue(db: AsyncSession, kind: str, owner_id: str, key: str, payload:
     existing = (await db.execute(select(ReadingJob.id, ReadingJob.payload).filter_by(
         kind=kind, owner_id=owner_id, key=key,
     ))).one()
-    if {k: v for k, v in existing.payload.items() if k != "_config"} != payload:
+    previous = {k: v for k, v in existing.payload.items() if k != "_config"}
+    if kind == "reader" and "mode" in payload:
+        previous.setdefault("mode", "serial")
+    if previous != payload:
         raise HTTPException(409, "Job key already used with a different request")
     return existing.id
 

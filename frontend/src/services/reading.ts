@@ -1,6 +1,6 @@
 import { apiClient, ReaderConflict, sessionSignal } from '@/lib/api-client'
 import type {
-  ActionResult, Draft, LibraryChoice, ReaderAction, ReaderEvent, Resume, Run, StartStory, StoryStart,
+  ActionResult, Draft, LibraryChoice, ReaderAction, ReaderEvent, ReadingMode, Resume, Run, StartStory, StoryStart,
 } from '@/types/reading'
 
 const runs = '/reading/runs'
@@ -21,8 +21,8 @@ export async function resume(project: string) {
   return (await apiClient.get<Resume | null>('/reading/projects/' + project + '/resume')).data
 }
 
-export async function startRun(project_id: string, chapter_id: string, request_id: string, opening_id?: string) {
-  return (await apiClient.post<{ run_id: string }>(runs, { project_id, chapter_id, request_id, opening_id })).data.run_id
+export async function startRun(project_id: string, chapter_id: string, request_id: string, opening_id?: string, mode?: ReadingMode) {
+  return (await apiClient.post<{ run_id: string }>(runs, { project_id, chapter_id, request_id, opening_id, mode })).data.run_id
 }
 
 export async function readRun(id: string) {

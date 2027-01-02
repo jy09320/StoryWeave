@@ -202,6 +202,8 @@ async def save_instruction(db, owner_id, run_id, data: NextInstruction) -> str:
     binding = await _lock_project(db, owner_id, run_id)
     _enabled()
     run = await _decision_run(db, owner_id, run_id)
+    if run.snapshot.get("mode") == "short":
+        raise HTTPException(422, "短篇没有下一章，请直接修改本篇")
     if binding.state_version != data.expected_version:
         _stale("state_version")
     ctx = await _current(db, run)
@@ -290,6 +292,12 @@ async def review_candidate(db, owner_id: str, run_id: str, data: ReviewPosition)
 async def _candidate(db, run, action, draft):
     text, segments = await _visible_text(db, run, action.visible_seq, draft)
     cut = action.cut_codepoints
+    complete = run.status == "done" and action.visible_seq >= run.last_seq - 1 and cut is None
+    if run.snapshot.get("mode") == "short" and cut is None and not complete:
+        if not draft or not draft.draft_version:
+            raise HTTPException(409, {"code": "incomplete_short"})
+        # Only an explicit edit can finish an interrupted or partial candidate.
+        complete = True
     if cut is not None:
         if cut > len(text):
             raise HTTPException(422, "Cut outside visible text")
@@ -300,7 +308,6 @@ async def _candidate(db, run, action, draft):
         raise HTTPException(422, "No visible content")
     if not action.confirm_unverified and any(event.kind == "unverified" for event in segments):
         raise HTTPException(409, {"code": "confirm_unverified"})
-    complete = run.status == "done" and action.visible_seq >= run.last_seq - 1 and cut is None
     return text, complete
 
 
@@ -437,6 +444,9 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
 
     jobs, dependent = await _lock_jobs(db, owner_id, binding.project_id, run_id, history[0] if undo else None)
     run = await _decision_run(db, owner_id, run_id)
+    mode = run.snapshot.get("mode", "serial")
+    if mode == "short" and action.kind == "continue":
+        raise HTTPException(422, "短篇请保存全文，不能生成下一章")
     ctx = await _current(db, run)
     expected = history[0].stamp if undo else ContextStamp.model_validate(run.snapshot["stamp"])
     # For undo compare against the source action's post-state, excluding
@@ -484,8 +494,9 @@ async def apply_action(db: AsyncSession, owner_id: str, run_id: str, action: Rea
                                      chapter_id=chapter.id, text=direction))
     await db.flush()
     if generate:
+        opening = run.snapshot["point"].get("opening_id") if mode == "short" and not action.cut_codepoints else None
         result.next_run_id = await reader_stream.start_run(db, owner_id, StartRun(
-            project_id=run.project_id, chapter_id=result.next_chapter_id, cursor=cursor,
+            project_id=run.project_id, chapter_id=result.next_chapter_id, cursor=cursor, mode=mode, opening_id=opening,
             pov_id=run.snapshot["point"]["pov_id"], request_id=generate_ulid()))
     result.stamp = (await _current(db, run)).stamp
     db.add(ReaderReceipt(project_id=run.project_id, request_id=action.request_id, run_id=run.id,
