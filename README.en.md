@@ -16,6 +16,8 @@ After generation, **深度检查** makes one optional call to your provider. It 
 
 ## Review sources and reuse a revision
 
+In **资料与版本**, select **角色卡与世界书** to [preview a V2 or V3 card or a World Info file](docs/character-card-preview.md). The server checks the file in memory. This preview does not save story data or call a model.
+
 Open **资料与版本** in the reader. Paste material or upload a TXT or Markdown file up to 500 KB. The server retains the source for preview. The default scope applies only to this story after confirmation. Choose **更正原作资料** explicitly to propose a library revision. Check the original paragraph, conflicts and affected chapters before confirming.
 
 Existing stories keep their pinned revision. Switch or roll back explicitly for the next generation. Saved prose stays intact. With reading enabled, **新故事** starts a separate story from a confirmed revision without copying private notes, wishes or chapters. Legacy projects offer a read-only migration preview.

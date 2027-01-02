@@ -4,6 +4,49 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class AssetItem(BaseModel):
+    path: str
+    kind: Literal["profile", "opening", "world"]
+    destination: Literal["本篇人物资料", "可选开篇草稿", "本篇条件资料"]
+    text: str
+    original_length: int
+    kept_length: int
+    needs_consent: bool
+    enabled: bool
+    reason: str | None = None
+    conflicts: list[str] = Field(default_factory=list)
+    keys: list[str] = Field(default_factory=list)
+    secondary_keys: list[str] = Field(default_factory=list)
+    condition: Literal["none", "and_any", "not_all", "not_any", "and_all"] = "none"
+    constant: bool = False
+
+
+class ParsedAsset(BaseModel):
+    spec: Literal["chara_card_v2", "chara_card_v3", "world_info"]
+    source: Literal["json", "ccv3", "chara"] = "json"
+    fallback_reason: str | None = None
+    name: str
+    items: list[AssetItem] = Field(default_factory=list)
+    ignored: list[str] = Field(default_factory=list)
+
+
+class AssetPreview(ParsedAsset):
+    project_id: str
+    scope: Literal["project"] = "project"
+    revision_id: str
+    state_version: int
+    source_epoch: int
+    digest: str
+
+
+class AssetSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    digest: str = Field(pattern="^[a-f0-9]{64}$")
+    paths: list[str] = Field(min_length=1, max_length=235)
+    accept_truncation: bool = False
+
+
 class StartStory(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 

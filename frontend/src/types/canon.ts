@@ -1,3 +1,41 @@
+export interface AssetItem {
+  path: string
+  kind: 'profile' | 'opening' | 'world'
+  destination: string
+  text: string
+  original_length: number
+  kept_length: number
+  needs_consent: boolean
+  enabled: boolean
+  reason: string | null
+  conflicts: string[]
+  keys: string[]
+  secondary_keys: string[]
+  condition: 'none' | 'and_any' | 'and_all' | 'not_any' | 'not_all'
+  constant: boolean
+}
+
+export interface AssetPreview {
+  project_id: string
+  scope: 'project'
+  revision_id: string
+  state_version: number
+  source_epoch: number
+  spec: 'chara_card_v2' | 'chara_card_v3' | 'world_info'
+  name: string
+  source: 'json' | 'chara' | 'ccv3'
+  fallback_reason: string | null
+  items: AssetItem[]
+  ignored: string[]
+  digest: string
+}
+
+export interface AssetSelection {
+  digest: string
+  paths: string[]
+  accept_truncation: boolean
+}
+
 export type ImportScope = 'project' | 'library'
 export type RevisionStatus = 'confirmed' | 'candidate' | 'empty' | 'expired'
 

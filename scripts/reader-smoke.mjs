@@ -545,8 +545,79 @@ async function test_switch_account_and_start_another_story(page, origin) {
   assert.deepEqual(errors, [])
 }
 
+async function test_preview_assets(page, origin) {
+  const button = name => page.getByRole('button', { name, exact: true })
+  const writes = [], errors = [], bodies = []
+  page.setDefaultTimeout(8000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => localStorage.setItem('sw_token', 'one'))
+  page.on('pageerror', e => errors.push(e.message))
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (!url.pathname.startsWith('/api/')) return url.origin === origin ? route.continue() : route.abort()
+    const path = url.pathname.slice(4)
+    const send = (json, status = 200) => route.fulfill({ json, status })
+    if (req.method() !== 'GET') writes.push(path)
+    if (path === '/auth/me') return send({ id: 'one', email: 'reader@example.test', is_active: true })
+    if (path === '/reading/capabilities') return send({ enabled: true })
+    if (path === '/projects/p') return send({ ...project, state_version: 0 })
+    if (path.endsWith('/resume')) return send(null)
+    if (path === '/canon/stories/p') return send({ title: '潮汐记', revision_id: 'v', state_version: 0, source_epoch: 1,
+      versions: [{ revision_id: 'v', status: 'empty' }], candidate_revision_ids: [], references: [], project_references: [] })
+    if (path === '/canon/assets/preview') {
+      bodies.push(req.postData())
+      if (bodies.length === 3) return send({ error: { message: '文件或本篇版本已变化，请重新预览' } }, 409)
+      const item = { original_length: 12, kept_length: 12, kind: 'opening', destination: '可选开篇草稿',
+        enabled: true, keys: [], secondary_keys: [], text: '海雾散去。', conflicts: [] }
+      return send({ name: '宁舟', source: 'chara', spec: 'chara_card_v2', fallback_reason: '缺少 ccv3 块，已改用 chara',
+        digest: 'a'.repeat(64), scope: 'project', ignored: ['data.system_prompt · 不支持，已忽略'], items: [
+          { ...item, path: 'data.description', kind: 'profile', destination: '本篇人物资料', original_length: 9000,
+            kept_length: 8000, needs_consent: true, text: '<img src="x">'.padEnd(8000, 'x'), conflicts: ['已有同名锁定设定'] },
+          { ...item, path: 'data.first_mes' }, { ...item, path: 'data.alternate_greetings[0]' },
+          { ...item, path: 'data.character_book.entries[0]', kind: 'world', destination: '本篇条件资料',
+            enabled: false, reason: '不支持正则关键词' },
+        ] })
+    }
+    return send({})
+  })
+  await page.goto(origin + '/projects/p/read')
+  await button('资料与版本').click()
+  await button('角色卡与世界书').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'fixture.png', mimeType: 'image/png', buffer: Buffer.from('card-fixture'),
+  })
+  await button('预览文件').click()
+  await page.getByText(/已改用 chara/).waitFor()
+  await page.getByText('已有同名锁定设定').waitFor()
+  assert.equal(await dialog.locator('img').count(), 0)
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  const choices = dialog.getByRole('checkbox')
+  assert.ok(await choices.nth(3).isDisabled())
+  await choices.nth(0).check()
+  await choices.nth(1).check()
+  await choices.nth(2).check()
+  assert.ok(!await choices.nth(1).isChecked())
+  const check = button('核对所选')
+  assert.ok(await check.isDisabled())
+  await page.getByLabel('我同意裁剪所选内容').check()
+  await check.click()
+  await page.getByText(/核对通过，未保存/).waitFor()
+  assert.match(bodies[1], /card-fixture/)
+  assert.match(bodies[1], /"paths":\["data.description","data.alternate_greetings\[0\]"\]/)
+  assert.match(bodies[1], /"accept_truncation":true/)
+  await choices.nth(2).uncheck()
+  await check.click()
+  await page.getByText(/请重新预览/).waitFor()
+  await button('取消预览').click()
+  assert.equal(await dialog.getByText(/已改用 chara/).count(), 0)
+  assert.equal(await dialog.locator('input[type=file]').inputValue(), '')
+  assert.deepEqual(writes, Array(3).fill('/canon/assets/preview'))
+  assert.deepEqual(errors, [])
+}
+
 const mode = process.argv[2]
-assert.ok(['reader-flow', 'byok', 'reader-library'].includes(mode))
+assert.ok(['reader-flow', 'byok', 'reader-library', 'reader-assets'].includes(mode))
 await mkdir(dir, { recursive: true })
 process.env.VITE_API_BASE_URL = '/api'
 const server = await createServer({ root: resolve('frontend'), server: { host: '127.0.0.1', port: 0, open: false } })
@@ -556,6 +627,7 @@ try {
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
   const scenario = { 'reader-flow': test_continue_after_intervention, byok: test_byok,
+    'reader-assets': test_preview_assets,
     'reader-library': test_switch_account_and_start_another_story }[mode]
   await scenario(page, server.resolvedUrls.local[0].replace(/\/$/, ''))
   console.log(mode + ' passed')

@@ -477,11 +477,15 @@ Gemini Flash-Lite 自编样本在后端约 2.28 秒送出首个未核实段，�
 
 **取舍**　新增单一格式适配器 `backend/app/services/card_import.py`，配合 `api/routes/canon.py`、`schemas/canon.py` 和 T10 `canon-panel.tsx`。只接收本人上传的文件，不接入酒馆运行时、提示模板或聊天逻辑。
 
-- [ ] 先写 `backend/tests/test_card_import.py`。自制 V2、V3、纯 JSON、双块 PNG、损坏主块、无效字段、超长文本、中文世界书和恶意输入样本。记录公开格式版本、独立实现和样本来源。审查禁止复制上游代码、提示词或扫描算法，禁止以移植、翻译或包装方式引入。
-- [ ] 识别纯 JSON 的 `spec`、版本与 `data`，校验 `chara_card_v2` 和 V3（`chara_card_v3`）。PNG 读取 `tEXt` 中的 Base64 JSON，优先 `ccv3`，缺失或无法通过校验才回退 `chara`，显示回退原因，不合并两份卡。限制文件、解码后大小、条目数与嵌套深度。校验名称、字符串、列表和布尔值，损坏或不支持的版本提供字段级错误。
-- [ ] 独立 World Info JSON 和内嵌 `character_book` 都显式解析为同一套条目。规范化数组或按 ID 索引的 entries、`key/keys`、`keysecondary/secondary_keys`、`constant`、`content`、启用状态与匹配条件。内嵌书随卡一起预览和确认，保存本篇角色与书的关联，不依赖外部文件名自动加载。
-- [ ] 映射 `description`、`personality` 为本篇人物资料，`first_mes`、`alternate_greetings` 为可选开篇草稿。世界书为本篇条件资料。忽略并列出装饰器、正则键、assets、系统提示、宏和不支持字段。禁止执行脚本、加载远程资源或把卡内指令当系统消息。
-- [ ] **冲突与替代**。T3 普通导入会保存 `CanonSource.preview`，且允许资料库范围。新增 `POST /canon/assets/preview` 做无写入解析，返回每项去向、来源、冲突、裁剪前后长度和丢弃原因，超长 description 需明确同意。取消或失败不得写项目、存文件、排任务或调用模型。确认时重新提交文件和选择，服务端复算并核对预览摘要，拒绝篡改或不同版本。
+- [x] 先写 `backend/tests/test_card_import.py`。自制 V2、V3、纯 JSON、双块 PNG、损坏主块、无效字段、超长文本、中文世界书和恶意输入样本。记录公开格式版本、独立实现和样本来源。审查禁止复制上游代码、提示词或扫描算法，禁止以移植、翻译或包装方式引入。
+- [x] 识别纯 JSON 的 `spec`、版本与 `data`，校验 `chara_card_v2` 和 V3（`chara_card_v3`）。PNG 读取 `tEXt` 中的 Base64 JSON，优先 `ccv3`，缺失或无法通过校验才回退 `chara`，显示回退原因，不合并两份卡。限制文件、解码后大小、条目数与嵌套深度。校验名称、字符串、列表和布尔值，损坏或不支持的版本提供字段级错误。
+- [x] 独立 World Info JSON 和内嵌 `character_book` 都显式解析为同一套条目。规范化数组或按 ID 索引的 entries、`key/keys`、`keysecondary/secondary_keys`、`constant`、`content`、启用状态与匹配条件。内嵌书随卡一起预览和核对，保留所属卡片和条目路径，关联的持久化归 T10b，不依赖外部文件名自动加载。
+- [x] 映射 `description`、`personality` 为本篇人物资料，`first_mes`、`alternate_greetings` 为可选开篇草稿。世界书为本篇条件资料。忽略并列出装饰器、正则键、assets、系统提示、宏和不支持字段。禁止执行脚本、加载远程资源或把卡内指令当系统消息。
+- [x] **冲突与替代**。T3 普通导入会保存 `CanonSource.preview`，且允许资料库范围。新增 `POST /canon/assets/preview` 做无写入解析，返回每项去向、来源、冲突、裁剪前后长度和丢弃原因，超长 description 需明确同意。取消或失败不得写项目、存文件、排任务或调用模型。核对所选时重新提交文件和选择，服务端复算并核对预览摘要，拒绝篡改或不同版本。
+
+**本地验收记录**　[格式、来源与限制](../../character-card-preview.md)。41 个自制角色卡和世界书用例进入后端全量回归，共 729 项通过。独立 PostgreSQL 验证预览和核对均无写入，超过文件上限时不落临时文件，跨账号访问和过期摘要被拒绝。浏览器 `reader-assets` 在 390 像素宽度验证选项、裁剪、纯文本渲染、冲突、重新上传和取消，另通过资料库、续写与 BYOK 流程。浏览器使用模拟接口。该阶段不调用模型。
+
+T10b 的保存接口须在事务内重新校验文件、选择和版本，并持久化卡片与内嵌书的关联。当前「核对所选」只检查选择，不产生导入记录。
 
 ### Task 10b · 本篇私设、纯卡开篇与世界书触发
 

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, UploadFile
+from starlette.datastructures import UploadFile as MultipartFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,11 +10,12 @@ from app.core.database import get_db
 from app.models import ProjectBinding, ReadingJob, User
 from app.models.canon import StoryStartRequest
 from app.schemas.canon import (
+    AssetPreview, AssetSelection,
     EvidenceView, ImportPreview, ImportRequest, ImportScope, JobView, LibraryChoice, RefreshJobs,
     RefreshRequest, RevisionDiff, StartStory, StoryStart, StoryState, SwitchRevision,
 )
 from app.schemas.project import ProjectCreate
-from app.services import canon_refresh
+from app.services import canon_refresh, card_import
 from app.services.canon_library import (
     library_choices, parse_wish, payload_hash, queue_initial_lookup, replay_start, resolve_revision,
 )
@@ -62,6 +65,51 @@ async def start_story(
     await queue_initial_lookup(db, owner_id, choice)
     await db.commit()
     return result
+
+
+@router.post("/assets/preview")
+async def preview_asset(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AssetPreview:
+    # Bound the entire request before the multipart parser can spool a file to disk.
+    limit = card_import.MAX_UPLOAD + 65536
+
+    async def bounded_body():
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > limit:
+                raise MultiPartException("too large")
+            yield chunk
+
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise HTTPException(422, "请上传角色卡或世界书文件")
+    parser = MultiPartParser(request.headers, bounded_body(), max_files=1, max_fields=2)
+    parser.max_file_size = parser.spool_max_size = limit
+    try:
+        form = await parser.parse()
+    except MultiPartException as exc:
+        if exc.message == "too large":
+            raise HTTPException(413, "文件不能超过 8 MiB")
+        raise HTTPException(422, "上传表单无效")
+    except (ValueError, KeyError):
+        raise HTTPException(422, "上传表单损坏")
+    try:
+        project_id, file = form.get("project_id"), form.get("file")
+        if (len(form.multi_items()) != len(form) or set(form) - {"project_id", "file", "selection"}
+                or not isinstance(file, MultipartFile) or not isinstance(project_id, str)
+                or len(project_id) != 26 or not project_id.isalnum()):
+            raise HTTPException(422, "需要本篇编号和单个文件")
+        try:
+            selection = AssetSelection.model_validate_json(form["selection"]) if "selection" in form else None
+        except ValueError:
+            raise HTTPException(422, "选择或摘要无效")
+        raw = await file.read(card_import.MAX_UPLOAD + 1)
+    finally:
+        await form.close()
+    return await card_import.preview_asset(db, current_user.id, project_id, raw, selection)
 
 
 @router.post("/imports")

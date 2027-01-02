@@ -1,5 +1,7 @@
 import { apiClient } from '@/lib/api-client'
-import type { EvidenceView, ImportPreview, ImportScope, RevisionDiff, SourceJob, StoryState } from '@/types/canon'
+import type {
+  AssetPreview, AssetSelection, EvidenceView, ImportPreview, ImportScope, RevisionDiff, SourceJob, StoryState,
+} from '@/types/canon'
 import type { StoryStart } from '@/types/reading'
 
 export async function storyState(projectId: string, signal?: AbortSignal) {
@@ -36,6 +38,16 @@ export async function checkUpdates(library: string, revision: string) {
 
 export async function readJob(id: string, signal: AbortSignal) {
   return (await apiClient.get<SourceJob>('/canon/jobs/' + id, { signal })).data
+}
+
+export async function previewAsset(projectId: string, file: File, signal: AbortSignal, selection?: AssetSelection) {
+  const form = new FormData()
+  form.append('project_id', projectId)
+  form.append('file', file)
+  if (selection) form.append('selection', JSON.stringify(selection))
+  return (await apiClient.post<AssetPreview>('/canon/assets/preview', form, {
+    signal, headers: { 'Content-Type': 'multipart/form-data' },
+  })).data
 }
 
 export async function previewImport(

@@ -12,6 +12,7 @@ import { checkUpdates, confirmRevision, revisionDiff, storyState, switchRevision
 import { readerEnabled } from '@/services/reading'
 import type { Chapter } from '@/types/api'
 import type { StoryState, VersionOption } from '@/types/canon'
+import { AssetPreviewPanel } from './asset-preview'
 import { CanonImport } from './canon-import'
 import { ReferenceList, SourceEvidence } from './source-evidence'
 
@@ -45,7 +46,7 @@ export function CanonPanel(props: CanonPanelProps) {
 
 function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }: CanonPanelProps & { owner: string }) {
   const navigate = useNavigate()
-  const [importing, setImporting] = useState(!!workspace)
+  const [tab, setTab] = useState<'sources' | 'imports' | 'assets'>(workspace ? 'imports' : 'sources')
   const [selection, setSelection] = useState('')
   const [evidence, setEvidence] = useState('')
   const [jobId, setJobId] = useState('')
@@ -66,7 +67,7 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
   const selected = selection || data?.revision_id
   const diff = useQuery({
     queryKey: [...key, 'diff', selected, data?.state_version, data?.source_epoch],
-    enabled: !importing && !!selected && selected !== data?.revision_id,
+    enabled: tab === 'sources' && !!selected && selected !== data?.revision_id,
     queryFn: ({ signal }) => revisionDiff(projectId, selected!, signal), retry: false, gcTime: 0,
     refetchOnWindowFocus: 'always',
   })
@@ -108,7 +109,7 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
     setNotice('')
     setPending(undefined)
     setSelection(id)
-    setImporting(false)
+    setTab('sources')
   }
 
   return <div className="min-w-0 space-y-4 text-sm leading-6">
@@ -126,12 +127,17 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
       {!!data.candidate_revision_ids.length && <p className="text-primary">有 {data.candidate_revision_ids.length} 份修订待核对</p>}
     </header>
     <div className="flex flex-wrap gap-2">
-      <Button variant={importing ? 'outline' : 'default'} onClick={() => choose(data.revision_id)}>原作资料</Button>
-      <Button variant={importing ? 'default' : 'outline'} onClick={() => {
-        setPending(undefined); setNotice(''); setImporting(true)
+      <Button variant={tab === 'sources' ? 'default' : 'outline'} onClick={() => choose(data.revision_id)}>原作资料</Button>
+      <Button variant={tab === 'imports' ? 'default' : 'outline'} onClick={() => {
+        setPending(undefined); setNotice(''); setTab('imports')
       }}>导入资料</Button>
+      <Button variant={tab === 'assets' ? 'default' : 'outline'} onClick={() => {
+        setPending(undefined); setNotice(''); setTab('assets')
+      }}>角色卡与世界书</Button>
     </div>
-    {importing ? <CanonImport key={data.revision_id} projectId={projectId} revisionId={data.revision_id}
+    {tab === 'assets' ? <AssetPreviewPanel projectId={projectId}
+      key={[data.revision_id, data.state_version, data.source_epoch].join('-')} />
+      : tab === 'imports' ? <CanonImport key={data.revision_id} projectId={projectId} revisionId={data.revision_id}
       stateVersion={data.state_version} references={data.project_references} inspect={setEvidence} changed={changed}
       review={id => { choose(id); void state.refetch() }} /> : <>
       <label className="grid gap-2 font-medium">核对版本
