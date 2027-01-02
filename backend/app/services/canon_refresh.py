@@ -11,10 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session
 from app.models import CanonLibrary, CanonRevision, Chapter, ProjectRule, ReadingJob
-from app.models.canon import CanonEvidence, CanonSource
+from app.models.canon import CanonEntity, CanonEvidence, CanonFact, CanonSource
 from app.models.project import generate_ulid
 from app.schemas.canon import (
-    EvidenceView, ImportPreview, RefreshJobs, RefreshRequest, RevisionDiff, StoryStart, StoryState, SwitchRevision,
+    EvidenceReference, EvidenceView, ImportPreview, RefreshJobs, RefreshRequest, RevisionDiff,
+    StoryStart, StoryState, SwitchRevision, VersionOption,
 )
 from app.services.canon_ingest import (
     _binding, _conflicts, _library, ingest_hits, lineage, revision_evidence,
@@ -140,7 +141,30 @@ async def story_state(db: AsyncSession, owner_id: str, project_id: str) -> Story
         CanonRevision.library_id == library.id, CanonRevision.status == "candidate",
         CanonRevision.parent_id == binding.revision_id,
     ).order_by(CanonRevision.id))
-    return StoryState(library_id=library.id, revision_id=binding.revision_id, state_version=binding.state_version,
+    # Unlike new-story suggestions, rollback must retain the original empty baseline.
+    versions = await db.execute(select(CanonRevision.id, CanonRevision.status).where(
+        CanonRevision.library_id == library.id, CanonRevision.status.in_(("empty", "confirmed")),
+    ).order_by(CanonRevision.id.desc()))
+    # Fetch the actual passage separately so revocation is checked at the moment of use.
+    ancestors = lineage(library.id, binding.revision_id)
+    rows = await db.execute(
+        select(CanonEvidence.id, CanonEntity.name, CanonSource.location, CanonEvidence.paragraph,
+               CanonSource.source_version, CanonSource.project_id)
+        .select_from(CanonEvidence).join(CanonSource).join(CanonFact).join(CanonEntity)
+        .where(CanonSource.owner_id == owner_id, CanonEntity.library_id == library.id,
+               ~CanonSource.revoked, CanonSource.source_kind.not_in(("model", "personal")),
+               ((CanonSource.project_id == project_id) & CanonSource.applied) |
+               (CanonSource.project_id.is_(None) & CanonSource.candidate_revision_id.in_(select(ancestors.c.id))))
+        .order_by(CanonSource.id, CanonEvidence.start, CanonEvidence.id)
+    )
+    references, project_refs = [], []
+    for row in rows:
+        group = project_refs if row.project_id else references
+        group.append(EvidenceReference.model_validate(row, from_attributes=True))
+    return StoryState(title=library.title, edition=library.edition, references=references,
+                      project_references=project_refs,
+                      versions=[VersionOption(revision_id=rid, status=status) for rid, status in versions],
+                      library_id=library.id, revision_id=binding.revision_id, state_version=binding.state_version,
                       source_epoch=await _epoch(db, owner_id, project_id, library.id, binding.revision_id),
                       lookup_job_id=job.id if job else None,
                       candidate_revision_ids=list(candidates))

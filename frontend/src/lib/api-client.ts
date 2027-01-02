@@ -19,6 +19,17 @@ const baseURL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api'
 
 const TOKEN_KEY = 'sw_token'
 
+// A logout also cancels requests outside the query cache, including streaming readers.
+let session = new AbortController()
+export function endSession() {
+  session.abort()
+  session = new AbortController()
+}
+
+export function sessionSignal(signal?: AbortSignal) {
+  return signal ? AbortSignal.any([signal, session.signal]) : session.signal
+}
+
 export const apiClient = axios.create({
   baseURL,
   headers: {
@@ -27,6 +38,7 @@ export const apiClient = axios.create({
 })
 
 apiClient.interceptors.request.use((config) => {
+  config.signal = sessionSignal(config.signal instanceof AbortSignal ? config.signal : undefined)
   const token = localStorage.getItem(TOKEN_KEY)
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
@@ -37,6 +49,7 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (axios.isCancel(error) || error.config?.signal?.aborted) return Promise.reject(error)
     if (error.response?.status === 401) {
       localStorage.removeItem(TOKEN_KEY)
       if (!window.location.pathname.startsWith('/login') && !window.location.pathname.startsWith('/register')) {

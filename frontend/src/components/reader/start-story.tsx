@@ -1,8 +1,9 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, BookOpenText } from '@phosphor-icons/react'
 
+import { storyState } from '@/services/canon'
 import { ModelSetup } from '@/components/ai/model-setup'
 import { getAIRuntimeSettings } from '@/services/ai'
 import { Button } from '@/components/ui/button'
@@ -16,11 +17,27 @@ import type { LibraryChoice, StartStory } from '@/types/reading'
 
 export function StoryEntry() {
   const { user } = useAuth()
-  const capability = useQuery({ queryKey: ['reader-enabled'], queryFn: readerEnabled, retry: false })
-  return capability.data && user ? <StartStoryForm key={user.id} /> : null
+  const location = useLocation()
+  const reuse = location.state?.reuse
+  const capability = useQuery({ queryKey: ['reader-enabled', user?.id], queryFn: () => readerEnabled(), retry: false })
+  const requested = !!user && reuse?.owner === user.id && !!reuse.projectId && !!reuse.revisionId
+  const library = useQuery({
+    queryKey: ['reuse', user?.id, reuse?.projectId, reuse?.revisionId],
+    queryFn: ({ signal }) => storyState(reuse.projectId, signal),
+    enabled: requested && !!capability.data, retry: false, gcTime: 0,
+  })
+  if (!capability.data || !user) return null
+  if (!requested) return <StartStoryForm key={user.id} />
+  if (library.isPending) return <p>正在核对原作版本…</p>
+  const state = library.data
+  const version = state?.versions.find(item => item.revision_id === reuse.revisionId && item.status === 'confirmed')
+  if (!state || !version) return <p>所选版本已不可用，请重新选择原作。</p>
+  return <StartStoryForm key={user.id + version.revision_id} preset={{
+    title: state.title, edition: state.edition, library_id: state.library_id, ...version,
+  }} />
 }
 
-function StartStoryForm() {
+function StartStoryForm({ preset }: { preset?: LibraryChoice }) {
   const navigate = useNavigate()
   const [setup, setSetup] = useState(false)
   const [choices, setChoices] = useState<LibraryChoice[]>([])
@@ -41,7 +58,7 @@ function StartStoryForm() {
     setError('')
     try {
       if (!request.current) {
-        const versions = choices.length ? choices : await libraryChoices(title)
+        const versions = preset ? [preset] : choices.length ? choices : await libraryChoices(title)
         if (versions.length > 1 && !revision) {
           setChoices(versions)
           return
@@ -77,10 +94,13 @@ function StartStoryForm() {
     <>
     <form onSubmit={start} onChange={() => { request.current = null }} className="border-y border-primary/20 bg-surface-accent/60 px-5 py-6 sm:px-7">
       <h2 className="flex items-center gap-2 font-serif text-xl font-semibold text-primary"><BookOpenText />从这里改写命运</h2>
-      <p className="my-3 text-sm leading-6 text-muted-foreground">比如，想看《海灯纪》的守塔人在第 3 节幸存，妹妹先查清谁熄了灯，两人再重逢。</p>
+      {preset ? <p className="my-3 text-sm text-primary">
+        新故事 · {preset.edition || '未标版次'} · {preset.revision_id.slice(-6)}，仅使用原作资料。
+        <Button type="button" variant="link" onClick={() => navigate('/workspace', { replace: true })}>重新选原作</Button>
+      </p> : <p className="my-3 text-sm leading-6 text-muted-foreground">比如，想看《海灯纪》的守塔人在第 3 节幸存，妹妹先查清谁熄了灯，两人再重逢。</p>}
       <fieldset className="flex flex-wrap items-end gap-4 text-sm" disabled={busy}>
         <label className="grid min-w-40 grow gap-2">原作名称
-          <Input name="title" maxLength={200} required className="h-11 bg-background"
+          <Input name="title" defaultValue={preset?.title} readOnly={!!preset} maxLength={200} required className="h-11 bg-background"
             onChange={() => { setChoices([]); setRevision('') }} />
         </label>
         <label className="grid w-36 gap-2">从第几节改写

@@ -3,6 +3,10 @@ import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BookOpenText } from '@phosphor-icons/react'
 
+import { CanonPanel } from '@/components/reader/canon-panel'
+import { useSourceJob } from '@/hooks/use-source-job'
+import { storyState } from '@/services/canon'
+import { ReaderConflict } from '@/lib/api-client'
 import { ModelSetup } from '@/components/ai/model-setup'
 import { getAIRuntimeSettings } from '@/services/ai'
 import { ReaderControls } from '@/components/reader/reader-controls'
@@ -32,14 +36,29 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
       if (!enabled) return { project, enabled }
       const id = target?.id ?? (await resume(projectId))?.run_id
       if (!id) return { project, enabled }
-      const run = await readRun(id)
+      const run = await readRun(id).catch(error => {
+        if (error instanceof ReaderConflict) return null
+        throw error
+      })
+      if (!run) return { project, enabled, unavailable: true }
       if (run.project_id !== projectId) throw new Error('无法打开这本书')
       return { project, enabled, run }
     },
   })
   const { project, enabled, run } = book.data ?? {}
+  const state = useQuery({
+    queryKey: ['canon', owner, projectId, 'state'],
+    queryFn: ({ signal }) => storyState(projectId, signal),
+    enabled: project?.state_version != null, retry: false, gcTime: 0, refetchOnWindowFocus: 'always',
+  })
+  useSourceJob(owner, projectId, state.data?.lookup_job_id)
+  const basis = run?.action?.stamp ?? run?.stamp
+  const outOfDate = !!basis && !!state.data?.revision_id && state.data.state_version >= basis.state_version &&
+    (state.data.revision_id !== basis.revision_id || state.data.state_version !== basis.state_version ||
+     state.data.source_epoch !== basis.source_epoch)
   const chapter = project?.chapters.find(ch => ch.id === run?.chapter_id) ?? project?.chapters[0]
   const open = (id: string, previous?: Run) => {
+    void state.refetch()
     setTarget({ id, previous })
     setAttempt(n => n + 1)
   }
@@ -48,19 +67,22 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
       <div className="mx-auto max-w-[42rem]">
         <nav className="flex items-center justify-between gap-3 border-b py-5 text-sm text-muted-foreground">
           <Link className="flex items-center gap-2 hover:text-primary" to="/workspace"><ArrowLeft />工作台</Link>
-          <span className="truncate">{project?.title}</span>
+          <span className="hidden truncate sm:inline">{project?.title}</span>
+          {project?.state_version != null && <CanonPanel projectId={projectId} chapters={project.chapters}
+            revisionId={run?.stamp.revision_id} updates={state.data?.candidate_revision_ids?.length} onSwitch={() => { void book.refetch() }} />}
           {chapter && <Link className="shrink-0 hover:text-primary" to={'/projects/' + projectId + '/editor/' + chapter.id}>编辑正文</Link>}
         </nav>
         {book.isPending && <p className="py-12">正在翻开上次读到的章节…</p>}
         {book.isError && <p role="alert" className="py-12">无法打开这本书，请确认账号和资料版本。<Button variant="link" onClick={() => book.refetch()}>重试</Button></p>}
         {chapter && <>
+          {book.data?.unavailable && <p className="mt-5">上次试读的依据已失效，可重新试读。</p>}
           <header className="mb-9 mt-12">
             <BookOpenText className="mb-4 size-6 text-primary" />
             <h1 className="font-serif text-3xl font-semibold leading-snug">{chapter.title}</h1>
           </header>
           {chapter.plain_text && !run?.action?.revision_id &&
             <p className="mb-6 whitespace-pre-wrap break-words font-serif text-lg leading-9">{chapter.plain_text}</p>}
-          {run ? <Pages key={run.run_id + ':' + attempt} initial={run} previous={target?.previous}
+          {run ? <Pages key={run.run_id + ':' + attempt} initial={run} previous={target?.previous} outOfDate={outOfDate}
             positionKey={['ouki', owner, projectId, run.run_id].join(':')} open={open} />
             : enabled ? <Begin project={projectId} chapter={chapter.id} open={open} />
               : <p>试读暂未开放，已采纳的章节仍可编辑。</p>}
@@ -90,13 +112,14 @@ function Begin({ project, chapter, open }: { project: string; chapter: string; o
 }
 
 interface PageProps {
+  outOfDate: boolean
   initial: Run
   previous?: Run
   positionKey: string
   open: (id: string, previous?: Run) => void
 }
 
-function Pages({ initial, previous, positionKey, open }: PageProps) {
+function Pages({ initial, previous, positionKey, open, outOfDate }: PageProps) {
   const [run, setRun] = useState(initial)
   const [disconnected, setDisconnected] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -112,7 +135,7 @@ function Pages({ initial, previous, positionKey, open }: PageProps) {
   }, [positionKey])
 
   useEffect(() => {
-    if (!['running', 'queued'].includes(initial.status)) return
+    if (outOfDate || !['running', 'queued'].includes(initial.status)) return
     const controller = new AbortController()
     const { signal } = controller
     async function watch() {
@@ -134,12 +157,12 @@ function Pages({ initial, previous, positionKey, open }: PageProps) {
     }
     void watch()
     return () => controller.abort()
-  }, [initial, offset, retry])
+  }, [initial, offset, retry, outOfDate])
 
   return <>
-    <ReaderControls run={run} previous={previous} open={open}
+    <ReaderControls run={run} outOfDate={outOfDate} previous={previous} open={open}
       onCancel={status => setRun(current => ({ ...current, status }))} />
-    {disconnected && ['running', 'queued'].includes(run.status) &&
+    {!outOfDate && disconnected && ['running', 'queued'].includes(run.status) &&
       <Button variant="outline" onClick={() => { setDisconnected(false); setRetry(n => n + 1) }}>重新连接</Button>}
   </>
 }

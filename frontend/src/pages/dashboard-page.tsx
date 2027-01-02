@@ -6,6 +6,7 @@ import { Plus, Sparkle, Trash } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { useAuth } from '@/contexts/auth-context'
 import { StoryEntry } from '@/components/reader/start-story'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
@@ -221,6 +222,7 @@ function isCreateProjectFormState(form: ProjectFormState): form is ProjectCreate
 }
 
 export function DashboardPage() {
+  const { user } = useAuth()
   const navigate = useNavigate()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [editingProject, setEditingProject] = useState<Project | null>(null)
@@ -234,7 +236,7 @@ export function DashboardPage() {
   const revealRef = useScrollReveal<HTMLElement>()
 
   const projectsQuery = useQuery<Project[], Error>({
-    queryKey: ['projects'],
+    queryKey: ['projects', user?.id],
     queryFn: listProjects,
   })
 

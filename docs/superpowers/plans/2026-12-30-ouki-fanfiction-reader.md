@@ -422,7 +422,7 @@ assert.equal(nextRequests, 1)
 - 输入 T2–T4 资料接口、T9 阅读页，TanStack Query。
 - 输出 `CanonPanel({projectId, revisionId, onSwitch}: CanonPanelProps)`。`loadEvidence(id: string): Promise<EvidenceView>`。`switchRevision(projectId: string, revisionId: string, expectedVersion: number): Promise<StoryStart>`。
 
-- [ ] 在测试文件中写 `test_switch_account_and_start_another_story`。模拟来源冲突、重复导入、服务未接通、更新前后、回滚、切账号再后退。核对失效证据不展示，旧用户的延迟请求不回填缓存。用 GET /canon/evidence/{id} 验证真实来源段落定位。
+- [x] 在测试文件中写 `test_switch_account_and_start_another_story`。模拟来源冲突、重复导入、服务未接通、更新前后、回滚、切账号再后退。核对失效证据不展示，旧用户的延迟请求不回填缓存。用 GET /canon/evidence/{id} 验证真实来源段落定位。
 
 ```javascript
 assert.equal(await evidence.count(), 0)
@@ -430,11 +430,15 @@ assert.equal(storyB.revision_id, selectedRevision)
 assert.deepEqual(storyB.rules, [])
 ```
 
-- [ ] 运行 `node scripts/reader-smoke.mjs reader-library`，确认用例因没有版本面板或账号隔离失败而失败。
-- [ ] 资料面板显示来源名、定位、版本、核实状态和差异。导入默认本篇，明确点击“更正原作资料”才提交库修订。“从下次续写起使用”经确认后切换。新故事只携带所选版本。
-- [ ] 查询键包含用户和项目，退出时取消事件流和查询、清除私人缓存。核查旧导入入口和空库状态均可回到阅读页。用模拟接口验证旧作品选择原作版本、仅本篇、暂不迁移三种预览，取消后绑定、角色卡和章节内容均不变。真实迁移须通过 M4 副本演练后再开放。
-- [ ] 重跑 `node scripts/reader-smoke.mjs reader-library`，全部通过，退出码为 0。
-- [ ] 核对本任务的暂存差异，单独提交 `git commit -m "feat: inspect evidence and reuse a library across stories"`。
+- [x] 运行 `node scripts/reader-smoke.mjs reader-library`，确认用例因没有版本面板或账号隔离失败而失败。
+- [x] 资料面板显示来源名、定位、版本、核实状态和差异。导入默认本篇，明确点击“更正原作资料”才提交库修订。“从下次续写起使用”经确认后切换。新故事只携带所选版本。
+- [x] 查询键包含用户和项目，退出时取消事件流和查询、清除私人缓存。核查旧导入入口和空库状态均可回到阅读页。用模拟接口验证旧作品选择原作版本、仅本篇、暂不迁移三种预览，取消后绑定、角色卡和章节内容均不变。真实迁移须通过 M4 副本演练后再开放。
+- [x] 重跑 `node scripts/reader-smoke.mjs reader-library`，全部通过，退出码为 0。
+- [x] 核对本任务的暂存差异，单独提交 `git commit -m "feat: inspect evidence and reuse a library across stories"`。
+
+**实现与复验**　`GET /canon/stories/{project_id}` 在校验归属后列出本库的已确认版本和空库基线。原作来源与已应用的本篇来源分列，只返回定位信息。查看原段时按账号和项目重新请求证据，撤销后不复用缓存。新故事候选仍按 T2 过滤空库。确认修订不会改绑定，切换用 `expected_version`，旧候选仅供对照。
+
+`node scripts/reader-smoke.mjs reader-library` 覆盖冲突、重复预览、服务未接通、切换和回退、换账号后退、旧作品三种只读预览。`reader-flow`、`byok` 分别回归阅读和首次配置。另用本地 API、PostgreSQL、模拟模型和自制 Markdown 验证段落定位、另开故事、两篇资料与正文隔离。T3 普通预览会保存来源，T10a 的无写入资产预览仍单独实施。未迁移旧项目，未启用公开站试读。
 
 ### Task 10a · 独立解析角色卡与世界书
 

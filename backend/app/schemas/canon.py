@@ -120,7 +120,25 @@ class SwitchRevision(BaseModel):
     expected_version: int = Field(ge=0)
 
 
+class VersionOption(BaseModel):
+    revision_id: str
+    status: Literal["empty", "confirmed"]
+
+
+class EvidenceReference(BaseModel):
+    id: str
+    name: str
+    location: str
+    paragraph: int
+    source_version: str
+
+
 class StoryState(BaseModel):
+    title: str
+    edition: str
+    versions: list[VersionOption]
+    references: list[EvidenceReference]
+    project_references: list[EvidenceReference]
     library_id: str
     revision_id: str
     state_version: int

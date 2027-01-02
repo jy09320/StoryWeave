@@ -4,6 +4,9 @@ import { Link, useParams } from 'react-router-dom'
 import { FilePlus, FileArrowUp, PencilSimple, Trash, UserPlus } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 
+import { useAuth } from '@/contexts/auth-context'
+import { CanonPanel } from '@/components/reader/canon-panel'
+import { MigrationPreview } from '@/components/reader/migration-preview'
 import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
@@ -84,6 +87,7 @@ function getLatestUpdatedChapter(chapters: Chapter[]) {
 }
 
 export function ProjectWorkspacePage() {
+  const { user } = useAuth()
   const { projectId } = useParams<{ projectId: string }>()
   const [newChapter, setNewChapter] = useState<ChapterDraftState>(defaultChapterDraft)
   const [characterLinkDraft, setCharacterLinkDraft] = useState<CharacterLinkDraftState>(defaultCharacterLinkDraft)
@@ -97,13 +101,13 @@ export function ProjectWorkspacePage() {
   const sidebarRef = useStaggerReveal<HTMLElement>()
 
   const projectQuery = useQuery<ProjectDetail, Error>({
-    queryKey: ['project', projectId],
+    queryKey: ['project', projectId, user?.id],
     queryFn: () => getProject(projectId ?? ''),
     enabled: Boolean(projectId),
   })
 
   const charactersQuery = useQuery<Character[], Error>({
-    queryKey: ['characters'],
+    queryKey: ['characters', user?.id],
     queryFn: () => listCharacters(),
   })
 
@@ -293,10 +297,14 @@ export function ProjectWorkspacePage() {
           >
             项目设定
           </Link>
-          <Button variant="outline" className="h-9 rounded-full px-4" onClick={() => setIsImportDialogOpen(true)}>
-            <FileArrowUp className="size-4" />
-            导入资料
-          </Button>
+          {project.state_version != null
+            ? <CanonPanel projectId={project.id} chapters={chapters} workspace />
+            : <>
+              <MigrationPreview key={project.id} project={project} />
+              <Button variant="outline" className="h-9 rounded-full px-4" onClick={() => setIsImportDialogOpen(true)}>
+                <FileArrowUp className="size-4" />导入资料
+              </Button>
+            </>}
         </div>
       </div>
 
@@ -482,7 +490,7 @@ export function ProjectWorkspacePage() {
         </aside>
       </div>
 
-      <Dialog open={isImportDialogOpen} onOpenChange={setIsImportDialogOpen}>
+      <Dialog open={project.state_version == null && isImportDialogOpen} onOpenChange={setIsImportDialogOpen}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>导入项目资料</DialogTitle>

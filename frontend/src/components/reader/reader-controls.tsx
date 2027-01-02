@@ -4,12 +4,12 @@ import { Link } from 'react-router-dom'
 import { ModelSetup } from '@/components/ai/model-setup'
 import { getAIRuntimeSettings } from '@/services/ai'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { SourceEvidence } from './source-evidence'
 import { Textarea } from '@/components/ui/textarea'
 import { ReaderConflict } from '@/lib/api-client'
 import { queryClient } from '@/lib/query-client'
-import { applyAction, cancelRun, evidence, nextInstruction, saveDraft, startRun } from '@/services/reading'
-import type { Draft, Evidence, ReaderAction, Run } from '@/types/reading'
+import { applyAction, cancelRun, nextInstruction, saveDraft, startRun } from '@/services/reading'
+import type { Draft, ReaderAction, Run } from '@/types/reading'
 
 const blockedHints = {
   configuration: '模型配置已失效，请确认个人 Key 和服务地址。',
@@ -23,13 +23,14 @@ const blockedHints = {
 }
 
 interface Props {
+  outOfDate: boolean
   run: Run
   previous?: Run
   open: (id: string, previous?: Run) => void
   onCancel: (status: string) => void
 }
 
-export function ReaderControls({ run, previous, open, onCancel }: Props) {
+export function ReaderControls({ run, previous, open, onCancel, outOfDate }: Props) {
   const [setup, setSetup] = useState(false)
   const article = useRef<HTMLElement>(null)
   const parts = run.events.filter(e => e.kind === 'segment' || e.kind === 'unverified')
@@ -41,7 +42,7 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
   const [warning, setWarning] = useState('')
   const [confirmation, setConfirmation] = useState<ReaderAction>()
   const [conflict, setConflict] = useState<{ chapter: string; retry: () => void }>()
-  const [source, setSource] = useState<Evidence>()
+  const [source, setSource] = useState<string>()
   const [direction, setDirection] = useState('')
   const [mode, setMode] = useState<'redirect' | 'next'>()
   const [cut, setCut] = useState<number>()
@@ -50,9 +51,9 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
   const visible = draft?.visible_seq ?? parts.at(-1)?.seq ?? 0
   const uncertain = parts.some(e => e.kind === 'unverified' && e.seq <= visible)
   const evidenceIds = [...new Set(parts.flatMap(e => e.evidence_ids))]
-  const active = ['running', 'queued'].includes(run.status)
+  const active = !outOfDate && ['running', 'queued'].includes(run.status)
   const historical = run.status === 'superseded'
-  const editable = !historical && !run.action
+  const editable = !historical && !outOfDate && !run.action
   const unsaved = draft?.text !== saved?.text
   const locked = busy || saving || unsaved
   const undo = previous ?? (run.action?.revision_id || run.action?.kind === 'redirect' ? run : undefined)
@@ -191,6 +192,7 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
     </article>}
     <section className="mt-9 space-y-4 border-t py-5 text-sm">
       <div role="status" className="space-y-2 leading-6 text-muted-foreground">
+        {outOfDate && !historical && <p>依据已变化，旧候选仅供对照。重新试读会使用当前资料。</p>}
         {historical && <p>已被替代，仅供对照。可复制保留私人草稿。</p>}
         {run.status === 'cancelled' && <p>已取消生成，已显示的段落仍保留。</p>}
         {run.status === 'blocked' && <p>{blockedHints[reason ?? 'interrupted']}</p>}
@@ -217,15 +219,16 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
           <Button variant="ghost" disabled={locked} onClick={() => act('reject')}>放弃候选</Button>
         </>}
         {active && <Button variant="outline" disabled={busy} onClick={() => perform(async () => onCancel(await cancelRun(run.run_id)))}>取消生成</Button>}
-        {!historical && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
-        {!historical && !active && (run.status !== 'done' || run.action) &&
+        {!historical && !outOfDate && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
+        {!historical && !active && (outOfDate || run.status !== 'done' || run.action) &&
           <Button variant="outline" disabled={locked} onClick={() => perform(async () => {
             if (!(await getAIRuntimeSettings()).api_key_masked) return setSetup(true)
             open(await startRun(run.project_id, run.chapter_id, crypto.randomUUID()))
-          })}>重试</Button>}
+          })}>{outOfDate ? '重新试读' : '重试'}</Button>}
         {!historical && <Button variant="link" onClick={() => setSetup(true)}>配置模型</Button>}
-        {evidenceIds.map((id, i) => <Button key={id} variant="link" onClick={() => perform(async () =>
-          setSource(await evidence(id, run.project_id)))}>{evidenceIds.length === 1 ? '查看依据' : '查看依据 ' + (i + 1)}</Button>)}
+        {evidenceIds.map((id, i) => <Button key={id} variant="link" onClick={() => setSource(id)}>
+          {evidenceIds.length === 1 ? '查看依据' : '查看依据 ' + (i + 1)}
+        </Button>)}
       </div>
       {editable && mode && <div className="space-y-3">
         <label className="grid gap-2">{mode === 'next' ? '下一章要求' : '新的走向'}
@@ -238,8 +241,8 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
         </Button>
         <Button variant="ghost" onClick={() => { setMode(undefined); setCut(undefined); setConfirmation(undefined) }}>取消</Button>
       </div>}
-      {confirmation && <Button disabled={locked} onClick={() => act(confirmation.kind, true)}>确认采纳未核实内容</Button>}
-      {conflict && <div>与已有情节冲突。
+      {editable && confirmation && <Button disabled={locked} onClick={() => act(confirmation.kind, true)}>确认采纳未核实内容</Button>}
+      {editable && conflict && <div>与已有情节冲突。
         <Button variant="link" disabled={locked} onClick={conflict.retry}>从现在改变</Button>
         <Link to={'/projects/' + run.project_id + '/editor/' + conflict.chapter}>回改旧章</Link>
       </div>}
@@ -247,11 +250,6 @@ export function ReaderControls({ run, previous, open, onCancel }: Props) {
       {warning && unsaved && draft && <Button disabled={saving} onClick={() => { setWarning(''); void persist(draft) }}>重试保存</Button>}
     </section>
     <ModelSetup open={setup} close={() => setSetup(false)} />
-    <Dialog open={!!source} onOpenChange={v => { if (!v) setSource(undefined) }}>
-      <DialogContent aria-describedby={undefined}>
-        <DialogTitle>{source?.title} · {source?.edition}</DialogTitle>
-        <p>{source?.location}</p><blockquote className="whitespace-pre-wrap font-serif">{source?.quote}</blockquote>
-      </DialogContent>
-    </Dialog>
+    {source && <SourceEvidence id={source} projectId={run.project_id} close={() => setSource(undefined)} />}
   </>
 }

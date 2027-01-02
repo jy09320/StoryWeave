@@ -84,10 +84,3 @@ export interface Run {
   draft?: Draft | null
   action?: ActionResult | null
 }
-
-export interface Evidence {
-  title: string
-  edition: string
-  location: string
-  quote: string
-}

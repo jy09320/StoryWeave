@@ -319,8 +319,198 @@ async function test_byok(page, origin) {
   assert.deepEqual(errors, [])
 }
 
+async function test_switch_account_and_start_another_story(page, origin) {
+  const base = '0'.repeat(26), selectedRevision = '1'.repeat(26)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const label = name => page.getByLabel(name, { exact: true })
+  const writes = [], errors = [], switches = [], imports = []
+  const versions = [{ revision_id: base, status: 'empty' }]
+  const ref = { id: 'source', name: '守塔人', location: '海灯纪·初版', paragraph: 3, source_version: '2',
+    source_kind: 'paste', field: 'fate', value: '失踪', quote: '守塔人失踪。', valid_from: 3 }
+  const paragraph = '风浪过去，守塔人失踪。妹妹收起了灯。'
+  const evidence = page.getByText(paragraph, { exact: true })
+  const old = { ...project, id: 'legacy', state_version: null, world_setting: { title: '旧世界' },
+    chapters: [{ ...chapters[0], plain_text: '保留我的旧正文' }], project_characters: [] }
+  const before = structuredClone(old)
+  let current = base, version = 0, candidate, storyB, revoked = false, lookups = 0, reads = 0
+  let slow = false, resolveDelayed, started
+  const delay = new Promise(resolve => { resolveDelayed = resolve })
+  const requested = new Promise(resolve => { started = resolve })
+  page.setDefaultTimeout(8000)
+  page.setDefaultNavigationTimeout(60000)
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('sw_token')) localStorage.setItem('sw_token', 'one')
+  })
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (!url.pathname.startsWith('/api/')) return url.origin === origin ? route.continue() : route.abort()
+    const path = url.pathname.slice(4)
+    const send = (json, status = 200) => route.fulfill({ json, status })
+    const other = req.headers().authorization === 'Bearer two'
+    if (path === '/auth/login') return send({ access_token: 'two' })
+    if (path === '/auth/me') return send({ id: other ? 'two' : 'one', email: 'reader@example.test', is_active: true })
+    if (req.method() !== 'GET') writes.push(path)
+    if (path === '/reading/capabilities') return send({ enabled: true })
+    if (path === '/projects/' || path === '/characters/') return send([])
+    if (path === '/ai/runtime-settings') return send({ api_key_masked: '****' })
+    if (other) return send({}, 404)
+    if (path === '/projects/legacy') return send(old)
+    if (path === '/projects/p') return send({ ...project, state_version: version })
+    if (path === '/projects/b') return send({ ...project, id: 'b', premise: storyB.wish })
+    if (path.endsWith('/resume')) return send(null)
+    if (path === '/canon/stories/p') {
+      if (slow) { started(); await delay }
+      return send({ title: '海灯纪', edition: '小说版', revision_id: current, library_id: 'lib', state_version: version,
+        source_epoch: 1, lookup_job_id: 'offline', versions, candidate_revision_ids: candidate ? [candidate] : [],
+        project_references: version ? [{ ...ref, id: 'private-ref', location: '本篇手记' }] : [],
+        references: current === base ? [] : [ref] })
+    }
+    if (path === '/canon/libraries') return send(versions.map(v => ({ ...v, library_id: 'lib', title: '海灯纪', edition: '小说版' })))
+    if (path.startsWith('/canon/jobs/')) return send({ id: 'offline', status: 'done', result: { code: 'disconnected' } })
+    if (path === '/canon/libraries/lib/refresh') { lookups++; return send({ job_id: 'manual' }) }
+    if (path === '/canon/imports') {
+      const body = req.postDataJSON()
+      imports.push(body)
+      const library = body.scope === 'library'
+      if (library) candidate = selectedRevision
+      return send({ import_id: library ? 'shared' : 'private', scope: body.scope, revision_id: base,
+        candidate_revision_id: candidate, source_kind: 'paste', state_version: version,
+        evidence: [ref], conflicts: body.text.includes('冲突') ? ['同名冲突，请核对'] : [],
+        proposed_rules: library ? [] : [{ field: 'fate', value: '失踪', subject_id: '守塔人', valid_from: 3 }], unverified: [] })
+    }
+    if (path === '/canon/imports/private/apply') { version++; return send({}) }
+    if (path.endsWith('/diff')) {
+      if (url.searchParams.get('project_id') !== 'p') errors.push('unscoped diff')
+      const id = path.split('/')[3]
+      return send({ revision_id: id, parent_id: id === base ? null : base,
+        status: id === candidate ? 'candidate' : id === base ? 'empty' : 'confirmed',
+        added: id === base ? [] : [ref], removed: id === base ? [ref] : [], conflicts: [],
+        affected_characters: ['守塔人'], affected_chapter_ids: ['c1'] })
+    }
+    if (path === '/canon/evidence/source') {
+      reads++
+      if (url.searchParams.get('project_id') !== 'p') errors.push('unscoped evidence')
+      if (revoked) return send({}, 404)
+      return send({ ...ref, title: '海灯纪', edition: '小说版', paragraph_text: paragraph, status: 'candidate', revision_id: selectedRevision })
+    }
+    if (path === '/canon/revisions/' + selectedRevision + '/confirm') {
+      candidate = null
+      versions.push({ revision_id: selectedRevision, status: 'confirmed' })
+      return send(versions.at(-1))
+    }
+    if (path === '/canon/stories/p/switch') {
+      const body = req.postDataJSON()
+      switches.push(body)
+      if (body.expected_version !== version) return send({ error: { details: { code: 'stale_context' } } }, 409)
+      current = body.revision_id
+      return send({ project_id: 'p', chapter_id: 'c1', revision_id: current, state_version: ++version })
+    }
+    if (path === '/canon/stories') {
+      storyB = req.postDataJSON()
+      return send({ project_id: 'b', chapter_id: 'c1', revision_id: storyB.revision_id, state_version: 0 })
+    }
+    if (path === '/reading/runs') return send({ run_id: 'rb' })
+    return send({})
+  })
+  await page.goto(origin + '/projects/p/read')
+  await button('资料与版本').click()
+  await page.getByText(/来源服务未接通/).waitFor()
+  await Promise.all([page.waitForResponse(r => r.url().includes('/jobs/manual')), button('检查更新').click()])
+  assert.equal(lookups, 1)
+  await button('导入资料').click()
+  await label('资料内容').fill('同名冲突')
+  await button('预览资料').click()
+  await page.getByText('同名冲突，请核对').waitFor()
+  assert.ok(await button('应用到本篇').isDisabled())
+  await label('资料内容').fill('第3节 守塔人失踪。')
+  await button('预览资料').click()
+  await button('应用到本篇').click()
+  await page.getByText(/已应用到本篇/).waitFor()
+  await button('预览资料').click()
+  await page.getByText(/已导入过/).waitFor()
+  await page.getByText(/本篇手记/).waitFor()
+  assert.equal(writes.filter(path => path.endsWith('/apply')).length, 1)
+  assert.ok(imports.every(item => item.scope === 'project'))
+  await button('更正原作资料').click()
+  await button('预览资料').click()
+  await button('核对修订').click()
+  assert.equal(await page.getByText(/本篇手记/).count(), 0)
+  await page.getByText(/可能影响.*第1章 开篇引子/).waitFor()
+  assert.equal(imports.at(-1).scope, 'library')
+  await button('查看原段').first().click()
+  await evidence.waitFor()
+  await page.getByText(/海灯纪·初版.*第 3 段/).last().waitFor()
+  await button('关闭依据').click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const dialog = page.getByRole('dialog')
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight <= innerHeight))
+  await page.screenshot({ path: dir + '/reader-versions.png' })
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await button('确认原作版本').click()
+  await button('从下次续写起使用').waitFor()
+  assert.equal(current, base)
+  await button('从下次续写起使用').click()
+  assert.equal(switches.length, 0)
+  await button('确认切换').click()
+  await page.getByText(/已切换，已有正文保持不变/).waitFor()
+  assert.equal(current, selectedRevision)
+  await label('核对版本').selectOption(base)
+  await button('从下次续写起使用').click()
+  await button('确认切换').click()
+  await page.getByText(/已切换，已有正文保持不变/).waitFor()
+  assert.equal(current, base)
+  assert.deepEqual(switches.map(x => x.expected_version), [1, 2])
+  await label('核对版本').selectOption(selectedRevision)
+  revoked = true
+  await button('查看原段').first().click()
+  await page.getByText(/依据已失效或无法访问/).waitFor()
+  assert.equal(await evidence.count(), 0)
+  assert.equal(reads, 2)
+  await button('关闭依据').click()
+  await button('新故事').click()
+  await page.waitForURL('**/workspace')
+  assert.equal(await label('你的愿望').inputValue(), '')
+  assert.equal(await label('从第几节改写').inputValue(), '')
+  await label('你的愿望').fill('灯塔一直亮着。')
+  await button('开始试读').click()
+  await page.waitForURL('**/projects/b/read*')
+  assert.equal(storyB.revision_id, selectedRevision)
+  assert.deepEqual(Object.keys(storyB).sort(), ['edition', 'request_id', 'revision_id', 'title', 'wish'])
+  assert.equal(storyB.wish, '灯塔一直亮着。')
+  const count = writes.length
+  await page.goto(origin + '/projects/legacy')
+  for (const mode of ['选择原作版本', '仅本篇', '暂不迁移']) {
+    await button('迁移预览').click()
+    await button(mode).click()
+    if (mode === '选择原作版本') await label('拟使用版本').selectOption(selectedRevision)
+    await page.getByText(/不会修改/).first().waitFor()
+    await button('取消预览').click()
+  }
+  assert.equal(writes.length, count)
+  assert.deepEqual(old, before)
+  await page.goto(origin + '/projects/p')
+  slow = true
+  await button('导入资料').click()
+  await Promise.race([requested, page.waitForTimeout(5000).then(() => { throw new Error('missing delayed lookup') })])
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => sessionStorage.setItem('storyweave.editor-ai-preview', 'private-sentinel'))
+  await page.getByTitle('退出登录').click()
+  await page.locator('input[type=email]').fill('another@example.com')
+  await page.locator('input[type=password]').fill('fixture2')
+  await button('登录').click()
+  await page.waitForURL('**/workspace')
+  resolveDelayed()
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('storyweave.editor-ai-preview')), null)
+  await page.goBack()
+  await page.getByText(/无法|失败|未找到|不存在/).first().waitFor()
+  assert.equal(await evidence.count(), 0)
+  assert.equal(await page.getByText(/海灯纪/).count(), 0)
+  assert.deepEqual(errors, [])
+}
+
 const mode = process.argv[2]
-assert.ok(['reader-flow', 'byok'].includes(mode))
+assert.ok(['reader-flow', 'byok', 'reader-library'].includes(mode))
 await mkdir(dir, { recursive: true })
 process.env.VITE_API_BASE_URL = '/api'
 const server = await createServer({ root: resolve('frontend'), server: { host: '127.0.0.1', port: 0, open: false } })
@@ -329,7 +519,8 @@ try {
   await server.listen()
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
-  const scenario = mode === 'byok' ? test_byok : test_continue_after_intervention
+  const scenario = { 'reader-flow': test_continue_after_intervention, byok: test_byok,
+    'reader-library': test_switch_account_and_start_another_story }[mode]
   await scenario(page, server.resolvedUrls.local[0].replace(/\/$/, ''))
   console.log(mode + ' passed')
 } finally {

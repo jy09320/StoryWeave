@@ -91,6 +91,12 @@ async def test_refresh_does_not_move_pinned_story(client, db, accounts, source):
     assert (await db.get(ProjectBinding, pid)).revision_id == v1
     updated = (await client.post(switch, json=payload)).json()
     assert updated["revision_id"] == v2 and updated["state_version"] == 1
+    directory = await state(client, story)
+    assert (directory["title"], directory["edition"]) == ("海灯纪", "小说版")
+    assert {v["revision_id"]: v["status"] for v in directory["versions"]} == {v1: "empty", v2: "confirmed"}
+    assert [ref["id"] for ref in directory["references"]] == [item["id"]]
+    assert "quote" not in directory["references"][0]
+    assert (await state(client, b))["references"] == []
     assert (await client.post(switch, json=payload)).status_code == 409
     assert (await state(client, b))["revision_id"] == v1
     rollback = await client.post(switch, json=dict(revision_id=v1, expected_version=1))
@@ -104,6 +110,7 @@ async def test_refresh_does_not_move_pinned_story(client, db, accounts, source):
     assert (await client.post(revoke)).status_code == 200
     assert (await client.post(revoke)).status_code == 200
     assert (await state(client, c))["source_epoch"] == epoch + 1
+    assert (await state(client, c))["references"] == []
     assert (await client.get(evidence_path)).status_code == 404
     assert await revision_evidence(db, accounts[0].id, v2) == []
 
@@ -163,6 +170,10 @@ async def test_private_project_evidence_and_derived_rules_are_revocable(client, 
     preview = (await client.post("imports", json=dict(project_id=a["project_id"], text="妹妹：话很少"))).json()
     assert (await client.post(f"imports/{preview['import_id']}/apply")).status_code == 200
     item, = preview["evidence"]
+    private = await state(client, a)
+    assert [entry["id"] for entry in private["project_references"]] == [item["id"]]
+    assert private["references"] == []
+    assert (await state(client, b))["project_references"] == []
     path = "evidence/" + item["id"]
     assert (await client.get(path)).status_code == 404
     assert (await client.get(path, params=dict(project_id=b["project_id"]))).status_code == 404
@@ -172,6 +183,7 @@ async def test_private_project_evidence_and_derived_rules_are_revocable(client, 
     assert not await db.scalar(select(ProjectRule).where(ProjectRule.value == "话很少"))
     assert (await state(client, b))["source_epoch"] == 0
     assert (await state(client, a))["source_epoch"] == 1
+    assert (await state(client, a))["project_references"] == []
 
 
 async def test_lease_recovery_and_transactional_enqueue(db, accounts):

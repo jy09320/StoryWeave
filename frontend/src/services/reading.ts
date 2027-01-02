@@ -1,6 +1,6 @@
-import { apiClient, ReaderConflict } from '@/lib/api-client'
+import { apiClient, ReaderConflict, sessionSignal } from '@/lib/api-client'
 import type {
-  ActionResult, Draft, Evidence, LibraryChoice, ReaderAction, ReaderEvent, Resume, Run, StartStory, StoryStart,
+  ActionResult, Draft, LibraryChoice, ReaderAction, ReaderEvent, Resume, Run, StartStory, StoryStart,
 } from '@/types/reading'
 
 const runs = '/reading/runs'
@@ -9,8 +9,8 @@ export async function readerEnabled() {
   return (await apiClient.get<{ enabled: boolean }>('/reading/capabilities')).data.enabled
 }
 
-export async function libraryChoices(title: string) {
-  return (await apiClient.get<LibraryChoice[]>('/canon/libraries', { params: { title } })).data
+export async function libraryChoices(title: string, signal?: AbortSignal) {
+  return (await apiClient.get<LibraryChoice[]>('/canon/libraries', { params: { title }, signal })).data
 }
 
 export async function startStory(input: StartStory): Promise<StoryStart> {
@@ -49,14 +49,10 @@ export async function nextInstruction(id: string, text: string, expected_version
   await apiClient.post(runs + '/' + id + '/instructions', { text, scope: 'next_chapter', expected_version, resolution })
 }
 
-export async function evidence(id: string, project_id: string) {
-  return (await apiClient.get<Evidence>('/canon/evidence/' + id, { params: { project_id } })).data
-}
-
 export async function* subscribeRun(id: string, after: number, signal: AbortSignal): AsyncIterable<ReaderEvent> {
   const url = apiClient.getUri({ url: runs + '/' + id + '/events', params: { after } })
   const token = localStorage.getItem('sw_token')
-  const response = await fetch(url, { signal, headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } })
+  const response = await fetch(url, { signal: sessionSignal(signal), headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } })
   if (response.status === 409) {
     const body = await response.json()
     throw new ReaderConflict(body.error?.details ?? { code: 'stale_context' })
