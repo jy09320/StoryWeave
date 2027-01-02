@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BookOpenText } from '@phosphor-icons/react'
@@ -13,7 +13,7 @@ import { ReaderControls } from '@/components/reader/reader-controls'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/contexts/auth-context'
 import { getProject } from '@/services/projects'
-import { readerEnabled, readRun, resume, startRun, subscribeRun } from '@/services/reading'
+import { cancelRun, readerEnabled, readRun, resume, startRun, subscribeRun } from '@/services/reading'
 import type { Run } from '@/types/reading'
 
 export function ReaderPage() {
@@ -107,7 +107,7 @@ function Begin({ project, chapter, open }: { project: string; chapter: string; o
     }
     catch { setFailed(true) }
     finally { setBusy(false) }
-  }}>{failed ? '重试' : '开始试读'}</Button>
+  }}>{busy ? '正在准备试读…' : failed ? '重试' : '开始试读'}</Button>
   </>
 }
 
@@ -123,6 +123,9 @@ function Pages({ initial, previous, positionKey, open, outOfDate }: PageProps) {
   const [run, setRun] = useState(initial)
   const [disconnected, setDisconnected] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [stopping, setStopping] = useState(false)
+  const subscription = useRef<AbortController | null>(null)
+  const active = ['running', 'queued'].includes(run.status)
   const [offset] = useState(() => ({ seq: initial.last_seq }))
   useEffect(() => {
     const restore = requestAnimationFrame(() => window.scrollTo(0, Number(localStorage.getItem(positionKey)) || 0))
@@ -135,8 +138,9 @@ function Pages({ initial, previous, positionKey, open, outOfDate }: PageProps) {
   }, [positionKey])
 
   useEffect(() => {
-    if (outOfDate || !['running', 'queued'].includes(initial.status)) return
+    if (outOfDate || !active || stopping) return
     const controller = new AbortController()
+    subscription.current = controller
     const { signal } = controller
     async function watch() {
       try {
@@ -157,12 +161,29 @@ function Pages({ initial, previous, positionKey, open, outOfDate }: PageProps) {
     }
     void watch()
     return () => controller.abort()
-  }, [initial, offset, retry, outOfDate])
+  }, [initial.run_id, offset, retry, outOfDate, active, stopping])
+
+  async function stop() {
+    // Freeze at the rendered prefix before waiting for the server acknowledgement.
+    subscription.current?.abort()
+    setStopping(true)
+    setDisconnected(false)
+    try {
+      const status = await cancelRun(initial.run_id)
+      setRun(current => ({ ...current, status }))
+    } catch (error) {
+      // Replay from the last complete frame even if React batched the busy states.
+      setRetry(n => n + 1)
+      throw error
+    } finally {
+      setStopping(false)
+    }
+  }
 
   return <>
     <ReaderControls run={run} outOfDate={outOfDate} previous={previous} open={open}
-      onCancel={status => setRun(current => ({ ...current, status }))} />
-    {!outOfDate && disconnected && ['running', 'queued'].includes(run.status) &&
+      stopping={stopping} onCancel={stop} />
+    {!outOfDate && disconnected && active && !stopping &&
       <Button variant="outline" onClick={() => { setDisconnected(false); setRetry(n => n + 1) }}>重新连接</Button>}
   </>
 }

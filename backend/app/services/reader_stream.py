@@ -102,11 +102,20 @@ def _stop_on_provider_error(exc: Exception) -> None:
             raise error
 
 
-async def _ready_batches(stream, ctx):
+async def _ready_batches(stream, ctx, guard):
     """Read ahead during review, without waiting for extra paragraphs or buffering a whole run."""
     queue: asyncio.Queue[str | Exception | None] = asyncio.Queue(maxsize=MAX_BATCH * 2)
+    writer_error = None
+
+    async def before_call():
+        if guard:
+            await guard()
+        # The writer can reach a quota limit while a previous paragraph is being checked.
+        if writer_error:
+            _stop_on_provider_error(writer_error)
 
     async def read():
+        nonlocal writer_error
         try:
             first = True
             async for text in _paragraphs(stream):
@@ -117,6 +126,7 @@ async def _ready_batches(stream, ctx):
                     first = False
                 await queue.put(text)
         except Exception as exc:
+            writer_error = exc
             await queue.put(exc)
         else:
             await queue.put(None)
@@ -143,7 +153,7 @@ async def _ready_batches(stream, ctx):
                         break
                     group.append(following)
                     size += len(following)
-            yield group
+            yield group, before_call
             first = False
     finally:
         producer.cancel()
@@ -212,11 +222,11 @@ async def checked_segments(
     yield ReaderEvent(seq=seq, kind="progress")
     unverified = False
     try:
-        async with aclosing(_ready_batches(stream, context)) as batches:
-            async for group in batches:
-                reports = await _reviews(group, context, bundle, runtime_config, guard)
+        async with aclosing(_ready_batches(stream, context, guard)) as batches:
+            async for group, before_call in batches:
+                reports = await _reviews(group, context, bundle, runtime_config, before_call)
                 for i, text in enumerate(group):
-                    event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, guard, reports[i])
+                    event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, before_call, reports[i])
                     seq = event.seq
                     yield event
                     if event.kind == "blocked":
@@ -225,7 +235,7 @@ async def checked_segments(
                     unverified |= event.kind == "unverified"
                     if event.text != text and i + 1 < len(group):
                         # A successful repair changes the context used to check later lines.
-                        reports[i + 1:] = await _reviews(group[i + 1:], context, bundle, runtime_config, guard)
+                        reports[i + 1:] = await _reviews(group[i + 1:], context, bundle, runtime_config, before_call)
     except Exception as exc:
         reason = failure_kind(exc)
         if reason in {"credentials", "quota", "model", "throttled", "connection"}:

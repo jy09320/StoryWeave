@@ -12,7 +12,9 @@ from app.core.config import settings
 from app.core.database import async_session, get_db
 from app.models import Project, User
 from app.models.reading import ReaderDraft, ReadingRun
-from app.schemas.reading import ActionResult, DraftUpdate, DraftView, NextInstruction, ReaderAction, RunView, StartRun
+from app.schemas.reading import (
+    ActionResult, DraftUpdate, DraftView, NextInstruction, ReaderAction, ReviewPosition, RunView, StartRun,
+)
 from app.services import reader_actions, reader_stream
 
 _PRIVATE = {"Cache-Control": "private, no-store"}
@@ -90,6 +92,13 @@ async def instructions(
     instruction_id = await reader_actions.save_instruction(db, user.id, run_id, data)
     await db.commit()
     return {"instruction_id": instruction_id}
+
+
+@router.post("/runs/{run_id}/review")
+async def review(
+    run_id: str, data: ReviewPosition, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> dict[str, list[str]]:
+    return {"suggestions": await reader_actions.review_candidate(db, user.id, run_id, data)}
 
 
 @router.post("/runs/{run_id}/actions")

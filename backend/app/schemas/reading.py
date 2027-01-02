@@ -44,11 +44,14 @@ class ReaderEvent(BaseModel):
                     "model", "throttled", "connection"] | None = None
 
 
-class DraftUpdate(BaseModel):
+class ReviewPosition(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    text: str = Field(pattern=r"^[^\x00]*$")
     draft_version: int = Field(ge=0)
     visible_seq: int = Field(ge=0)
+
+
+class DraftUpdate(ReviewPosition):
+    text: str = Field(pattern=r"^[^\x00]*$")
 
 
 class DraftView(DraftUpdate):

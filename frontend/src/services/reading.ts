@@ -33,6 +33,11 @@ export async function cancelRun(id: string) {
   return (await apiClient.post<{ status: string }>(runs + '/' + id + '/cancel')).data.status
 }
 
+export async function reviewRun(id: string, visible_seq: number, draft_version: number, signal: AbortSignal) {
+  return (await apiClient.post<{ suggestions: string[] }>(runs + '/' + id + '/review',
+    { visible_seq, draft_version }, { signal })).data.suggestions
+}
+
 export async function readDraft(id: string) {
   return (await apiClient.get<Draft>(runs + '/' + id + '/draft')).data
 }

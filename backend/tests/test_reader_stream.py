@@ -526,7 +526,16 @@ async def test_ready_batches_keep_order(scene, provider, monkeypatch):
     assert len(provider.writes) + len(provider.checks) <= 10
 
 
-async def test_cancel_drops_buffer(scene, provider, monkeypatch):
+async def test_writer_limit_stops_prefetched_checks(scene, provider):
+    error = RuntimeError("no more requests")
+    error.status_code = 429
+    provider.chunks = ["首段。\n第二段。\n", error]
+    result = await playback(provider, scene)
+    assert result[-1].reason == "throttled"
+    assert not provider.checks and not provider.repairs
+
+
+async def test_cancel_drops_buffer(scene, provider):
     from app.services.reader_stream import checked_segments
 
     provider.chunks = ["首段。\n", "缓冲。\n" * 40, asyncio.Event()]

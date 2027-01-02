@@ -8,6 +8,12 @@ An open-source fanfiction writing tool. Self-host Ouki and bring your own model 
 
 Use the current editor to develop characters, draft chapters and revise scenes. Self-hosted installs can enable the reader. Character card imports and short story mode are on the [implementation plan](docs/superpowers/plans/2026-12-30-ouki-fanfiction-reader.md). The [free demo](https://ouki.go.altare.global) has no uptime guarantee. You pay your model provider directly.
 
+## Check and edit while reading
+
+The reader checks the first paragraph immediately and groups up to three subsequent paragraphs when they are already available. It keeps their order and asks for confirmation before accepting unverified text. **取消生成** stops new text from appearing while the server processes the cancellation.
+
+After generation, **深度检查** makes one optional call to your provider. It sends the current reading context, excerpts from up to 12 earlier accepted chapters and the last 8,000 characters of the visible candidate or saved draft. You can keep editing. Suggestions never overwrite your text and are discarded after edits.
+
 ## Review sources and reuse a revision
 
 Open **资料与版本** in the reader. Paste material or upload a TXT or Markdown file up to 500 KB. The server retains the source for preview. The default scope applies only to this story after confirmation. Choose **更正原作资料** explicitly to propose a library revision. Check the original paragraph, conflicts and affected chapters before confirming.

@@ -449,23 +449,29 @@ assert.deepEqual(storyB.rules, [])
 
 #### 1. 先校准判定和正文边界
 
-- [ ] 在 `backend/tests/test_reader_stream.py` 增加 `test_echo_at_writer_and_repair_boundary` 和 `test_written_quote_vs_speech`。分别回放完整重复、重复后紧跟新句、跨分块、刻意复述短台词、石板写字后换行引用、明确喊话、假设和回忆。运行 `python -m pytest backend/tests/test_reader_stream.py -k "echo or written_quote" -q`，确认旧实现会输出重复段或误修。
-- [ ] 在 `backend/app/services/reader_stream.py` 的生成起点和修订返回处比对已写结尾。只去除可确定的整段原样回显，保留后续新句。短对白或含义相似时不自动删改。不发空事件，不更改已展示段或用户手稿。
-- [ ] 在 `backend/app/services/continuity_checker_service.py` 的阅读分支附上最多两段、合计 400 字的已放行前文，明确区分书写、发声、想法和未发生的假设。只允许引用当前视角的有效事实 ID 和候选中的对应原句。无法定位、缺证或有歧义时标为未核实，不凭推断自动改文。原有本地锁定设定与剧透拦截优先，明确冲突仅修正一次，复核失败则暂停。
-- [ ] 重跑上述测试并核对未绑定项目的旧审校协议。对照同一批人工标注的可放行、应提示和应拦截样本，记录误修及漏判，单独提交判定修复。
+- [x] 在 `backend/tests/test_reader_stream.py` 增加 `test_echo_at_writer_and_repair_boundary` 和 `test_written_quote_vs_speech`。分别回放完整重复、重复后紧跟新句、跨分块、刻意复述短台词、石板写字后换行引用、明确喊话、假设和回忆。运行 `python -m pytest backend/tests/test_reader_stream.py -k "echo or written_quote" -q`，确认旧实现会输出重复段或误修。
+- [x] 在 `backend/app/services/reader_stream.py` 的生成起点和修订返回处比对已写结尾。只去除可确定的整段原样回显，保留后续新句。短对白或含义相似时不自动删改。不发空事件，不更改已展示段或用户手稿。
+- [x] 在 `backend/app/services/continuity_checker_service.py` 的阅读分支附上最多两段、合计 400 字的已放行前文，明确区分书写、发声、想法和未发生的假设。只允许引用当前视角的有效事实 ID 和候选中的对应原句。无法定位、缺证或有歧义时标为未核实，不凭推断自动改文。原有本地锁定设定与剧透拦截优先，明确冲突仅修正一次，复核失败则暂停。
+- [x] 重跑上述测试并核对未绑定项目的旧审校协议。对照同一批人工标注的可放行、应提示和应拦截样本，记录误修及漏判，单独提交判定修复。
 
 #### 2. 首段独立，后续只合并已就绪的短段
 
-- [ ] 在同一测试文件加 `test_first_paragraph_never_waits_for_next`、`test_ready_batches_keep_order`、`test_cancel_drops_buffer`。用受控异步流卡住第二段，断言首段已交付。让后续 19 个短段在首段审校期间连续到达，检查请求数和顺序。先运行 `python -m pytest backend/tests/test_reader_stream.py -q`，确认现有逐段实现达不到请求数目标。
-- [ ] 在 `reader_stream.py` 内用有界队列分开读取和检查，首个完整段立即送审。后续每次只取当前已有的至多 3 段、合计至多 600 字，超长段单独检查。没有同伴时直接送审。一个任务同时最多一个写作流和一个审校请求，队列满就暂停读取。取消、来源撤销或版本过期时关闭上游并丢弃未展示尾段。
-- [ ] 审校结果按段号匹配，缺项、重复或无法解析的项不得标成通过。修订只作用于冲突段，复核后按顺序发出。若修订改变后文依据，废弃受影响的审校结论并按新前文重验。阻断后不发布后续段，不将未展示文字送入正文、日志或记忆。保留未核实采纳确认和断线续传。
-- [ ] 固定 20 段无冲突、长度满足合并条件的回放，断言 20 段内容及顺序不变，模型调用从 21 次降至最多 10 次（写作计入）。慢流、长段、冲突和超时另报，不为达到比例而等待。重跑 `python -m pytest backend/tests/test_reader_stream.py backend/tests/test_reader_actions.py -q`，全部通过后单独提交调度改动。
+- [x] 在同一测试文件加 `test_first_paragraph_never_waits_for_next`、`test_ready_batches_keep_order`、`test_cancel_drops_buffer`。用受控异步流卡住第二段，断言首段已交付。让后续 19 个短段在首段审校期间连续到达，检查请求数和顺序。先运行 `python -m pytest backend/tests/test_reader_stream.py -q`，确认现有逐段实现达不到请求数目标。
+- [x] 在 `reader_stream.py` 内用有界队列分开读取和检查，首个完整段立即送审。后续每次只取当前已有的至多 3 段、合计至多 600 字，超长段单独检查。没有同伴时直接送审。一个任务同时最多一个写作流和一个审校请求，队列满就暂停读取。取消、来源撤销或版本过期时关闭上游并丢弃未展示尾段。
+- [x] 审校结果按段号匹配，缺项、重复或无法解析的项不得标成通过。修订只作用于冲突段，复核后按顺序发出。若修订改变后文依据，废弃受影响的审校结论并按新前文重验。阻断后不发布后续段，不将未展示文字送入正文、日志或记忆。保留未核实采纳确认和断线续传。
+- [x] 固定 20 段无冲突、长度满足合并条件的回放，断言 20 段内容及顺序不变，模型调用从 21 次降至最多 10 次（写作计入）。慢流、长段、冲突和超时另报，不为达到比例而等待。重跑 `python -m pytest backend/tests/test_reader_stream.py backend/tests/test_reader_actions.py -q`，全部通过后单独提交调度改动。
 
 #### 3. 验收读者实际看到的结果
 
-- [ ] 在 `scripts/reader-smoke.mjs` 的 `reader-flow` 增加首段慢到、停止后迟到事件、选区改走向和手改期间后台返回的场景。先复现等待或旧内容追加，再改 `frontend/src/components/reader/reader-controls.tsx` 和 `frontend/src/pages/reader-page.tsx`。点击后即时反馈，停止时冻结已显示序号，取消失败可恢复。疑似问题只做行内提示，采纳未核实内容仍须确认。
-- [ ] 复用 T6 的采纳后记忆更新。长篇一致性、人物变化和伏笔深查只在读者请求时后台执行，按作品和版本核对结果，过期即丢弃。只给建议，不覆盖候选或手稿，禁止默认为每次续写追加 BYOK 调用。首期不增加独立深查服务。
-- [ ] 运行 `node scripts/reader-smoke.mjs reader-flow`、`node scripts/reader-smoke.mjs reader-library` 和 `npm --prefix frontend run build`。确认停止后新增可见段数为 0，手稿未被覆盖，原有两章与资料切换流程通过后单独提交。按[总计划的体验目标](../../../PLAN.md#续写体验与验收目标)报告回放结果，保留 T11 实测和 T12 对照验收。
+- [x] 在 `scripts/reader-smoke.mjs` 的 `reader-flow` 增加首段慢到、停止后迟到事件、选区改走向和手改期间后台返回的场景。先复现等待或旧内容追加，再改 `frontend/src/components/reader/reader-controls.tsx` 和 `frontend/src/pages/reader-page.tsx`。点击后即时反馈，停止时冻结已显示序号，取消失败可恢复。疑似问题只做行内提示，采纳未核实内容仍须确认。
+- [x] 复用 T6 的采纳后记忆更新。长篇一致性、人物变化和伏笔深查只在读者请求时后台执行，按作品和版本核对结果，过期即丢弃。只给建议，不覆盖候选或手稿，禁止默认为每次续写追加 BYOK 调用。首期不增加独立深查服务。
+- [x] 运行 `node scripts/reader-smoke.mjs reader-flow`、`node scripts/reader-smoke.mjs reader-library` 和 `npm --prefix frontend run build`。确认停止后新增可见段数为 0，手稿未被覆盖，原有两章与资料切换流程通过后单独提交。按[总计划的体验目标](../../../PLAN.md#续写体验与验收目标)报告回放结果，保留 T11 实测和 T12 对照验收。
+
+**本地验收记录**　20 个短段集中到达时，首段独立检查，后续分为六组三段和最后一段。相同回放共 1 次写作、8 次审校，逐段基线为 21 次，减少约 57%。20 段全部按序交付。长段、慢流和修订会改变这个比例。浏览器用例覆盖等待首段、取消失败后重试、迟到事件、深查期间手改、选区干预和跨故事隔离。
+
+深查通过 `POST /reading/runs/{run_id}/review` 按需执行一次。复用 `reader_actions.py` 的位置和版本校验，输入限于当前阅读上下文、最近最多 12 个已采纳前章各末尾 240 字，以及当前可见候选或已保存手稿的末尾 8000 字。只返回建议，不持久化。前端异步等待，编辑或离开时丢弃结果，已发出的模型请求仍可能计入用量。
+
+Gemini Flash-Lite 自编样本在后端约 2.28 秒送出首个未核实段，石板引语保留原文。另一个故意注入矛盾的样本约 7.97 秒完成修订和复核，未重复原结尾。6 次请求返回 HTTP 200 后本地测试达到上限，续写流未跑到结尾。该样本不代表浏览器首段等待分布。T11、T12 仍需补测实际渲染、停止响应、误修率、漏判率与用量。
 
 ### Task 10a · 独立解析角色卡与世界书
 

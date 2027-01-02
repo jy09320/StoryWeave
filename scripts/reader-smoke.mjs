@@ -29,6 +29,11 @@ async function test_continue_after_intervention(page, origin) {
   const calls = [], errors = [], starts = [], drafts = [], decisions = [], edits = []
   let draft, action, latest, enabled = true, owner = 'me', savedText, nextRequests = 0
   let firstRead = true, cancelled = false, ambiguous = false
+  let finishCancel, sendLate, sendReview, sendFirst, cancelCount = 0
+  const firstParagraph = new Promise(resolve => { sendFirst = resolve })
+  const pendingCancel = new Promise(resolve => { finishCancel = resolve })
+  const lateSegment = new Promise(resolve => { sendLate = resolve })
+  const review = new Promise(resolve => { sendReview = resolve })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const label = (name) => page.getByLabel(name, { exact: true })
   const shot = async (file) => {
@@ -69,7 +74,12 @@ async function test_continue_after_intervention(page, origin) {
     }
     if (path.startsWith('/reading/') && req.headers().authorization !== 'Bearer test-token') errors.push('missing bearer')
     if (path.endsWith('/events')) {
+      if (path.includes('/r1/')) await firstParagraph
       const batch = path.includes('/r1/') ? [first, first, { kind: 'done', seq: 3 }] : []
+      if (path.includes('/r2/')) {
+        await lateSegment
+        batch.push({ kind: 'segment', seq: events.length + 1, text: '不应追加的尾段', evidence_ids: [] })
+      }
       if (path.includes('/r1/') && url.searchParams.get('after') !== '1') errors.push('wrong offset')
       return route.fulfill({ contentType: 'text/event-stream',
         body: batch.map(e => 'id: ' + e.seq + '\r\nevent: ' + e.kind + '\r\ndata: ' + JSON.stringify(e) + '\r\n\r\n').join('') })
@@ -108,8 +118,16 @@ async function test_continue_after_intervention(page, origin) {
     if (path === '/reading/runs/r2') return send({ run_id: 'r2', project_id: 'p', chapter_id: 'c2', stamp: accepted,
       status: cancelled ? 'cancelled' : 'running', last_seq: events.length, events })
     if (path === '/reading/runs/r2/cancel') {
+      cancelCount++
+      if (cancelCount === 1) return send({}, 503)
+      await pendingCancel
       cancelled = true
       return send({ status: 'cancelled' })
+    }
+    if (path === '/reading/runs/r1/review') {
+      assert.deepEqual(req.postDataJSON(), { visible_seq: 2, draft_version: 0 })
+      await review
+      return send({ suggestions: ['旧版本建议'] })
     }
     if (path === '/chapters/c1' && method === 'PUT') {
       edits.push(req.postDataJSON())
@@ -126,15 +144,25 @@ async function test_continue_after_intervention(page, origin) {
   await label('从第几节改写').fill('3')
   await button('开始试读').click()
   await page.waitForURL('**/projects/p/read*')
+  await page.getByText('正在准备第一段…').waitFor()
+  assert.equal(await button('采纳正文').count(), 0)
+  assert.ok(await button('取消生成').isEnabled())
+  sendFirst()
   await page.getByText(first.text, { exact: true }).waitFor()
   assert.equal(starts[0].divergence_at, 3)
   assert.equal(starts[0].canon_cutoff, 3)
   assert.equal(starts[0].revision_id, undefined)
   await page.getByText(/继续读会保存/).first().waitFor()
+  assert.equal(calls.some(c => c.endsWith('/review')), false)
+  await button('深度检查（调用一次模型）').click()
+  await page.getByText('正在检查，仍可继续阅读或手改。').waitFor()
   await button('手改').click()
   assert.equal(await label('手写草稿').inputValue(), first.text)
   await label('手写草稿').fill('灯灭了🌙，她停下。')
+  sendReview()
   await page.waitForResponse(res => res.url().endsWith('/draft'))
+  assert.equal(await page.getByText('旧版本建议').count(), 0)
+  assert.equal(calls.filter(c => c.endsWith('/review')).length, 1)
   assert.equal(drafts.at(-1).visible_seq, 2)
   await page.reload()
   await label('手写草稿').waitFor()
@@ -159,7 +187,15 @@ async function test_continue_after_intervention(page, origin) {
   await page.getByText('守塔时要系双套结。').waitFor()
   await page.keyboard.press('Escape')
   await button('取消生成').click()
+  await page.getByText(/操作未完成/).waitFor()
+  await button('取消生成').click()
+  await page.getByText('正在停止，已显示的段落会保留。').waitFor()
+  sendLate()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(await page.getByText('不应追加的尾段').count(), 0)
+  finishCancel()
   await page.getByText(/已取消生成/).waitFor()
+  assert.equal(await page.getByText('不应追加的尾段').count(), 0)
   assert.equal(cancelled, true)
   await button('撤销').click()
   await page.getByRole('heading', { name: chapters[0].title }).waitFor()

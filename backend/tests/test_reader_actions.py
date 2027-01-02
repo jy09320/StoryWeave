@@ -435,3 +435,42 @@ async def test_stale_next_chapter_instruction_blocks_prior_candidate(client, can
     assert response.is_success
     mismatch = await post(client, prior, action(frozen), 409)
     assert "instruction_ids" in mismatch["error"]["details"]["changes"]
+
+
+async def test_review_is_opt_in_scoped_to_visible_text_and_read_only(client, candidate, accounts, monkeypatch):
+    from app.services.ai_service import ai_service
+
+    path, view = candidate
+    requests = []
+
+    async def review(db, **options):
+        requests.append(options)
+        return '{"suggestions":["留意灯灭的时间。"]}'
+
+    monkeypatch.setattr(ai_service, "generate_plain_text", review)
+    body = dict(visible_seq=2, draft_version=0)
+    other = (await client.post(path + "/review", json=body, headers=auth(accounts[1])))
+    assert other.status_code == 404
+    assert (await client.post(path + "/review", json={**body, "visible_seq": 999})).status_code == 422
+    assert not requests
+    result = await client.post(path + "/review", json=body)
+    assert result.status_code == 200 and result.json()["suggestions"] == ["留意灯灭的时间。"]
+    call, = requests
+    assert call["retry"] is False and "灯灭了🌙" in call["text"] and "浪退了。" not in call["text"]
+    assert (await client.get(path)).json() == view
+
+
+async def test_review_discards_result_after_edit(client, candidate, monkeypatch):
+    from app.services.ai_service import ai_service
+
+    path, view = candidate
+    body = dict(visible_seq=2, draft_version=0)
+
+    async def revise_during_review(db, **options):
+        assert (await client.put(path + "/draft", json={**body, "text": "我新写的版本。"})).is_success
+        return '{"suggestions":["旧建议"]}'
+
+    monkeypatch.setattr(ai_service, "generate_plain_text", revise_during_review)
+    response = await client.post(path + "/review", json=body)
+    assert response.status_code == 409 and "旧建议" not in response.text
+    assert (await client.get(path)).json()["draft"]["text"] == "我新写的版本。"

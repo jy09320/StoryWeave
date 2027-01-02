@@ -8,7 +8,7 @@ import { SourceEvidence } from './source-evidence'
 import { Textarea } from '@/components/ui/textarea'
 import { ReaderConflict } from '@/lib/api-client'
 import { queryClient } from '@/lib/query-client'
-import { applyAction, cancelRun, nextInstruction, saveDraft, startRun } from '@/services/reading'
+import { applyAction, nextInstruction, reviewRun, saveDraft, startRun } from '@/services/reading'
 import type { Draft, ReaderAction, Run } from '@/types/reading'
 
 const blockedHints = {
@@ -27,10 +27,48 @@ interface Props {
   run: Run
   previous?: Run
   open: (id: string, previous?: Run) => void
-  onCancel: (status: string) => void
+  stopping: boolean
+  onCancel: () => Promise<void>
 }
 
-export function ReaderControls({ run, previous, open, onCancel, outOfDate }: Props) {
+function ReviewNotes({ id, visible, version }: { id: string; visible: number; version: number }) {
+  const [pending, setPending] = useState(false)
+  const [notes, setNotes] = useState<string[]>()
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function review() {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setPending(true)
+    setError('')
+    try {
+      const result = await reviewRun(id, visible, version, controller.signal)
+      if (!controller.signal.aborted) setNotes(result)
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof ReaderConflict
+        ? '内容已更新，建议已丢弃。' : '这次检查未完成，正文已保留。')
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setPending(false)
+    }
+  }
+
+  return <aside className="space-y-2 text-muted-foreground" aria-live="polite">
+    {notes ? <>
+      <p>{notes.length ? '供改稿参考' : '本次检查没有发现明显问题。'}</p>
+      <ul className="list-disc space-y-1 pl-5">{notes.map((note, i) => <li key={i}>{note}</li>)}</ul>
+    </> : pending ? <p>正在检查，仍可继续阅读或手改。</p> : <>
+      <Button variant="link" className="px-0" onClick={review}>深度检查（调用一次模型）</Button>
+      <p>结合前 12 章的结尾和当前候选末尾 8000 字，检查人物变化和伏笔。只提供建议。</p>
+    </>}
+    {error && <p>{error}</p>}
+  </aside>
+}
+
+export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopping }: Props) {
   const [setup, setSetup] = useState(false)
   const article = useRef<HTMLElement>(null)
   const parts = run.events.filter(e => e.kind === 'segment' || e.kind === 'unverified')
@@ -196,7 +234,8 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate }: Pro
         {historical && <p>已被替代，仅供对照。可复制保留私人草稿。</p>}
         {run.status === 'cancelled' && <p>已取消生成，已显示的段落仍保留。</p>}
         {run.status === 'blocked' && <p>{blockedHints[reason ?? 'interrupted']}</p>}
-        {active && <p>正在续写…</p>}
+        {stopping ? <p>正在停止，已显示的段落会保留。</p>
+          : active && <p>{parts.length ? '正在续写…' : '正在准备第一段…'}</p>}
         {draft && editable && <p>{unsaved || saving ? '手改尚未保存' : '私人草稿已保存'}</p>}
         {uncertain && <p>本段含未核实内容，请核对后再采纳。</p>}
         {editable && <p>继续读会保存当前可见的正文，随后打开下一章。</p>}
@@ -218,7 +257,7 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate }: Pro
           <Button variant="outline" disabled={locked} onClick={() => { setCut(undefined); setMode('next') }}>下一章要求</Button>
           <Button variant="ghost" disabled={locked} onClick={() => act('reject')}>放弃候选</Button>
         </>}
-        {active && <Button variant="outline" disabled={busy} onClick={() => perform(async () => onCancel(await cancelRun(run.run_id)))}>取消生成</Button>}
+        {active && <Button variant="outline" disabled={busy} onClick={() => perform(onCancel)}>取消生成</Button>}
         {!historical && !outOfDate && undo && <Button variant="outline" disabled={locked} onClick={() => act('undo')}>撤销</Button>}
         {!historical && !active && (outOfDate || run.status !== 'done' || run.action) &&
           <Button variant="outline" disabled={locked} onClick={() => perform(async () => {
@@ -247,6 +286,9 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate }: Pro
         <Link to={'/projects/' + run.project_id + '/editor/' + conflict.chapter}>回改旧章</Link>
       </div>}
       {warning && <p role="alert">{warning}</p>}
+      {editable && !active && !locked && (draft?.text ?? generated).trim() &&
+        <ReviewNotes key={draft?.draft_version ?? 'original'} id={run.run_id}
+          visible={visible} version={draft?.draft_version ?? 0} />}
       {warning && unsaved && draft && <Button disabled={saving} onClick={() => { setWarning(''); void persist(draft) }}>重试保存</Button>}
     </section>
     <ModelSetup open={setup} close={() => setSetup(false)} />
