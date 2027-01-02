@@ -484,3 +484,89 @@ async def test_checker_limit_stops_without_further_calls(scene, provider, code):
     result = await playback(provider, scene)
     assert len(provider.checks) == 1 and not provider.repairs
     assert result[-1].reason == ("quota" if code == 402 else "throttled")
+
+
+async def test_first_paragraph_never_waits_for_next(scene, provider):
+    from app.services.reader_stream import checked_segments
+
+    release = asyncio.Event()
+    provider.chunks = ["第一段。\n", release, "第二段。"]
+    events = checked_segments(provider.generate_stream(), scene, runtime_config={
+        "provider": "openai", "api_key": "test", "model_id": "mock", "base_url": None})
+    try:
+        assert (await anext(events)).kind == "progress"
+        assert (await asyncio.wait_for(anext(events), 1)).text == "第一段。"
+    finally:
+        release.set()
+        await events.aclose()
+
+
+def batch_response(*rows):
+    return json.dumps({"paragraphs": [{**json.loads(CLEAR), "index": i, **fields} for i, fields in rows]})
+
+
+async def test_ready_batches_keep_order(scene, provider, monkeypatch):
+    lines = [f"潮水退去第{i}步。" for i in range(20)]
+    provider.chunks = ["\n".join(lines)]
+
+    async def check(db, request, prompt, **kwargs):
+        provider.checks.append(prompt)
+        await asyncio.sleep(0)
+        if "分段候选" not in prompt:
+            return CLEAR
+        group = json.loads(prompt.rsplit("分段候选\n", 1)[1])
+        assert 2 <= len(group) <= 3
+        return batch_response(*[(p["index"], {}) for p in reversed(group)])
+
+    monkeypatch.setattr(continuity_checker_service, "check_prompt", check)
+    result = await playback(provider, scene)
+    assert [e.seq for e in result] == list(range(1, 23))
+    assert [e.text for e in result if e.kind == "segment"] == lines
+    assert result[-1].review_status == "checked" and not provider.repairs
+    assert len(provider.writes) + len(provider.checks) <= 10
+
+
+async def test_cancel_drops_buffer(scene, provider, monkeypatch):
+    from app.services.reader_stream import checked_segments
+
+    provider.chunks = ["首段。\n", "缓冲。\n" * 40, asyncio.Event()]
+    events = checked_segments(provider.generate_stream(), scene)
+    assert (await anext(events)).kind == "progress"
+    assert (await anext(events)).text == "首段。"
+    await asyncio.wait_for(events.aclose(), 1)
+    assert provider.closed.is_set()
+
+
+async def test_missing_duplicate_and_unordered_batch_reports(scene, provider, monkeypatch):
+    provider.chunks = ["开场。\n重复编号。\n没有结果。\n正常。"]
+    responses = iter([CLEAR, batch_response((3, {}), (1, {}), (1, {}))])
+
+    async def check(*args, **kwargs):
+        return next(responses)
+
+    monkeypatch.setattr(continuity_checker_service, "check_prompt", check)
+    result = await playback(provider, scene)
+    assert [e.kind for e in result] == ["progress", "segment", "unverified", "unverified", "segment", "done"]
+    assert result[-1].review_status == "unverified"
+
+
+async def test_repair_invalidates_remaining_batch(scene, provider, monkeypatch):
+    provider.chunks = ["开场。\n林舟高声喊。\n结尾。"]
+    provider.repair = "林舟举起手。"
+    issue = {"issue": "开口说话", "evidence": "voice", "quote": "高声喊", "certain": True}
+    responses = iter([CLEAR, batch_response((1, {"character_conflicts": [issue]}), (2, {})), CLEAR, CLEAR])
+
+    async def check(db, request, prompt, **kwargs):
+        provider.checks.append(prompt)
+        return next(responses)
+
+    monkeypatch.setattr(continuity_checker_service, "check_prompt", check)
+    result = await playback(provider, scene)
+    assert [e.text for e in result if e.text] == ["开场。", provider.repair, "结尾。"]
+    assert len(provider.checks) == 4 and provider.repair in provider.checks[-1]
+
+
+async def test_oversized_paragraph_is_checked_alone(scene, provider):
+    provider.chunks = ["开场。\n第二段。\n" + "浪" * 601 + "\n结尾。"]
+    result = await playback(provider, scene)
+    assert len(provider.checks) == 4 and result[-1].review_status == "checked"

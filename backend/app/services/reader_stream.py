@@ -27,6 +27,8 @@ from app.services.reading_context import (
 
 TERMINAL = {"blocked", "done", "cancelled", "superseded"}
 CHECK_TIMEOUT = 10
+MAX_BATCH = 3
+MAX_BATCH_CHARS = 600
 _FATES = {"幸存": "幸存", "活下来": "幸存", "遇难": "遇难", "死去": "遇难", "失踪": "失踪"}
 
 
@@ -100,27 +102,79 @@ def _stop_on_provider_error(exc: Exception) -> None:
             raise error
 
 
-async def _review(text: str, ctx: ReadingContext, bundle: dict, runtime: dict | None, guard):
-    if issue := _boundary_issue(text, ctx):
-        return [{"issue": issue}], False
-    # Legacy stylistic or weak-anchor warnings alone cannot block a paragraph.
-    rules = checker._build_rule_based_report(plan={}, context_bundle=bundle, draft_content=text)
+async def _ready_batches(stream, ctx):
+    """Read ahead during review, without waiting for extra paragraphs or buffering a whole run."""
+    queue: asyncio.Queue[str | Exception | None] = asyncio.Queue(maxsize=MAX_BATCH * 2)
+
+    async def read():
+        try:
+            first = True
+            async for text in _paragraphs(stream):
+                if first:
+                    text = _without_echo(text, ctx.tail)
+                    if not text:
+                        continue
+                    first = False
+                await queue.put(text)
+        except Exception as exc:
+            await queue.put(exc)
+        else:
+            await queue.put(None)
+
+    producer = asyncio.create_task(read())
+    try:
+        first = True
+        pending = []
+        while True:
+            item = pending.pop() if pending else await queue.get()
+            if item is None:
+                break
+            if isinstance(item, Exception):
+                raise item
+            group = [item]
+            size = len(item)
+            # Keep locally blocked text out of other paragraphs' context.
+            if not first and size < MAX_BATCH_CHARS and not _boundary_issue(item, ctx):
+                while len(group) < MAX_BATCH and not queue.empty():
+                    following = queue.get_nowait()
+                    if (not isinstance(following, str) or size + len(following) > MAX_BATCH_CHARS
+                            or _boundary_issue(following, ctx)):
+                        pending.append(following)
+                        break
+                    group.append(following)
+                    size += len(following)
+            yield group
+            first = False
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+        if hasattr(stream, "aclose"):
+            await stream.aclose()
+
+
+async def _reviews(texts, ctx, bundle, runtime, guard):
+    if len(texts) == 1 and (issue := _boundary_issue(texts[0], ctx)):
+        return [([{"issue": issue}], False)]
     if runtime is None or not bundle["reading_fact_ids"]:
-        return [], False
+        return [([], False) for _ in texts]
     if guard:
         await guard()
     try:
         async with asyncio.timeout(CHECK_TIMEOUT):
-            [(issues, complete)] = await checker.reader_reports([text], bundle, runtime)
+            reports = await checker.reader_reports(texts, bundle, runtime)
     except Exception as exc:
         _stop_on_provider_error(exc)
         # A provider exception or malformed response may itself contain the candidate.
-        return [], False
-    return issues, complete and rules["severity"] not in {"high", "critical"}
+        return [([], False) for _ in texts]
+    result = []
+    for text, (issues, complete) in zip(texts, reports, strict=True):
+        rules = checker._build_rule_based_report(plan={}, context_bundle=bundle, draft_content=text)
+        result.append((issues, complete and rules["severity"] not in {"high", "critical"}))
+    return result
 
 
-async def _check_paragraph(seq, text, ctx, bundle, runtime, guard):
-    issues, complete = await _review(text, ctx, bundle, runtime, guard)
+async def _check_paragraph(seq, text, ctx, bundle, runtime, guard, report):
+    issues, complete = report
     if issues:
         if guard:
             await guard()
@@ -131,7 +185,7 @@ async def _check_paragraph(seq, text, ctx, bundle, runtime, guard):
             if bundle["recent_paragraphs"]:
                 fixed = _without_echo(fixed, bundle["recent_paragraphs"][-1])
             if fixed and fixed != text and len(fixed.splitlines()) == 1:
-                issues, complete = await _review(fixed, ctx, bundle, runtime, guard)
+                [(issues, complete)] = await _reviews([fixed], ctx, bundle, runtime, guard)
                 text = fixed
         except Exception as exc:
             _stop_on_provider_error(exc)
@@ -158,18 +212,20 @@ async def checked_segments(
     yield ReaderEvent(seq=seq, kind="progress")
     unverified = False
     try:
-        async for text in _paragraphs(stream):
-            if seq == 1:
-                text = _without_echo(text, context.tail)
-                if not text:
-                    continue
-            event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, guard)
-            seq = event.seq
-            yield event
-            if event.kind == "blocked":
-                return
-            recent[:] = "\n".join([*recent[-1:], event.text])[-400:].splitlines()
-            unverified |= event.kind == "unverified"
+        async with aclosing(_ready_batches(stream, context)) as batches:
+            async for group in batches:
+                reports = await _reviews(group, context, bundle, runtime_config, guard)
+                for i, text in enumerate(group):
+                    event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, guard, reports[i])
+                    seq = event.seq
+                    yield event
+                    if event.kind == "blocked":
+                        return
+                    recent[:] = "\n".join([*recent[-1:], event.text])[-400:].splitlines()
+                    unverified |= event.kind == "unverified"
+                    if event.text != text and i + 1 < len(group):
+                        # A successful repair changes the context used to check later lines.
+                        reports[i + 1:] = await _reviews(group[i + 1:], context, bundle, runtime_config, guard)
     except Exception as exc:
         reason = failure_kind(exc)
         if reason in {"credentials", "quota", "model", "throttled", "connection"}:

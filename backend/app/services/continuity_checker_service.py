@@ -102,7 +102,8 @@ class ContinuityCheckerService:
             return base_report
         return self._merge_reports(base_report=base_report, llm_report=normalized)
 
-    async def check_prompt(self, db, request, prompt, *, instruction=_CHECKER_SYSTEM_PROMPT, **options):
+    async def check_prompt(self, db, request, prompt, *, instruction=_CHECKER_SYSTEM_PROMPT,
+                           output_limit=600, **options):
         router = request.get("router")
         config = router.resolve("checker") if router else None
         return await ai_service.generate_plain_text(
@@ -110,17 +111,39 @@ class ContinuityCheckerService:
             model_provider=(config and config.provider) or request.get("model_provider"),
             model_id=(config and config.model_id) or request.get("model_id"),
             temperature=config.temperature if config and config.temperature is not None else 0.1,
-            max_tokens=(config and config.max_tokens) or 600,
+            max_tokens=(config and config.max_tokens) or output_limit,
             owner_id=request.get("owner_id"), **options,
         )
 
     async def reader_reports(self, texts, bundle, runtime):
+        instruction = _CHECKER_SYSTEM_PROMPT + _READER_RULES
+        candidate = "候选正文\n" + texts[0]
+        if len(texts) > 1:
+            instruction += (
+                '\n本次按段检查，返回 {"paragraphs":[{"index":1,...}]}。'
+                '每段必须有唯一的整数 index 和以上五个冲突数组，保留空数组。'
+                '前面的段落可解释后续动作，后文不得反向证明前文。quote 只能来自对应段。'
+            )
+            candidate = "分段候选\n" + json.dumps(
+                [{"index": i, "text": text} for i, text in enumerate(texts, 1)], ensure_ascii=False)
         prompt = "\n".join((bundle["reading_prompt"], "已展示前文（仅作语境）",
                             json.dumps(bundle.get("recent_paragraphs", []), ensure_ascii=False),
-                            "候选正文", texts[0]))
-        raw = await self.check_prompt(None, {}, prompt, instruction=_CHECKER_SYSTEM_PROMPT + _READER_RULES,
+                            candidate))
+        raw = await self.check_prompt(None, {}, prompt, instruction=instruction, output_limit=600 * len(texts),
                                       runtime_config=runtime, retry=False)
-        return [self._reader_result(self._extract_json_payload(raw), texts[0], bundle)]
+        payload = self._extract_json_payload(raw)
+        if len(texts) == 1:
+            return [self._reader_result(payload, texts[0], bundle)]
+        rows = payload.get("paragraphs")
+        if not isinstance(rows, list):
+            raise ValueError("Missing paragraph reports")
+        by_index = {}
+        for row in rows:
+            index = row.get("index") if isinstance(row, dict) else None
+            if type(index) is int and 1 <= index <= len(texts):
+                by_index[index] = row if index not in by_index else None
+        return [self._reader_result(by_index.get(i) or {}, text, bundle)
+                for i, text in enumerate(texts, 1)]
 
     def _reader_result(self, payload, text, bundle):
         # Validate the actual cited span before a model suggestion can trigger a rewrite.
