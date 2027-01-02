@@ -62,7 +62,8 @@ async def resolve_revision(db: AsyncSession, owner_id: str, data: StartStory) ->
 
 
 def payload_hash(data: StartStory) -> str:
-    return hashlib.sha256(data.model_dump_json().encode()).hexdigest()
+    # Preserve request hashes created before project-only starts existed.
+    return hashlib.sha256(data.model_dump_json(exclude=set() if data.project_only else {"project_only"}).encode()).hexdigest()
 
 
 async def replay_start(db: AsyncSession, owner_id: str, data: StartStory) -> StoryStart | None:
@@ -74,9 +75,10 @@ async def replay_start(db: AsyncSession, owner_id: str, data: StartStory) -> Sto
     owned = await db.scalar(
         select(Project.id)
         .join(ProjectBinding, ProjectBinding.project_id == Project.id)
-        .join(CanonRevision, CanonRevision.id == ProjectBinding.revision_id)
-        .join(CanonLibrary, CanonLibrary.id == CanonRevision.library_id)
-        .where(Project.id == receipt.project_id, Project.owner_id == owner_id, CanonLibrary.owner_id == owner_id)
+        .outerjoin(CanonRevision, CanonRevision.id == ProjectBinding.revision_id)
+        .outerjoin(CanonLibrary, CanonLibrary.id == CanonRevision.library_id)
+        .where(Project.id == receipt.project_id, Project.owner_id == owner_id,
+               ProjectBinding.project_only | (CanonLibrary.owner_id == owner_id))
     )
     if not owned:
         raise HTTPException(404, "Story not found")

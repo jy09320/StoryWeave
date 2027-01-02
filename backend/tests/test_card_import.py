@@ -190,3 +190,90 @@ async def test_preview_is_private_read_only_and_revalidates(client, db, accounts
     await db.execute(update(ProjectBinding).where(ProjectBinding.project_id == pid).values(state_version=1))
     await db.commit()
     assert (await submit(selection=selection)).status_code == 409
+
+
+async def asset_post(client, content, project=None, selection=None, *, apply=False, headers=None):
+    fields = {"project_id": project} if project else {}
+    if selection:
+        fields["selection"] = json.dumps(selection)
+    return await client.post("canon/assets/" + ("apply" if apply else "preview"),
+                             headers=headers, data=fields, files={"file": ("asset.json", encode(content))})
+
+
+@pytest.mark.asyncio
+async def test_create_only_apply_retry_open_and_revoke(client, db, accounts, monkeypatch):
+    from sqlalchemy import select
+    from app.core.config import settings
+    from app.models import Chapter, ReadingJob, CanonRevision
+    from app.models.reading import ReaderDraft, StoryRevision
+    from app.services import reading_jobs
+    from tests.test_reader_stream import Provider
+    from app.services.ai_service import ai_service
+
+    monkeypatch.setattr(settings, "OUKI_READER_ENABLED", True)
+    provider = Provider()
+    provider.chunks = ["宁舟放下船桨。"]
+
+    async def config(*args):
+        return dict(provider="openai", model_id="mock", api_key="test", base_url=None)
+
+    monkeypatch.setattr(ai_service, "resolve_runtime_config", config)
+    monkeypatch.setattr("app.services.llm_providers.get_provider", lambda _: provider)
+    raw = card(first_mes="潮水初涨。", character_book={"entries": [{"constant": True, "content": "隐秘暗号"}]})
+    res = await asset_post(client, raw)
+    assert res.status_code == 200
+    preview = res.json()
+    paths = [i["path"] for i in preview["items"]]
+    selection = dict(digest=preview["digest"], paths=paths, request_id="card-only",
+                     expected_version=0, story={"title": "潮水", "wish": "让乔雨幸存，先去灯塔"},
+                     visibility={p: {"audience": "everyone"} for p in paths[:2]})
+
+    async def apply(**kw):
+        return await asset_post(client, raw, selection={**selection, **kw}, apply=True)
+
+    assert (await apply(digest="0" * 64)).status_code == 409
+    assert (await apply(story={"title": "潮水", "wish": "让宁舟幸存"})).status_code == 422
+    assert not await db.scalar(select(ProjectBinding))
+    response = await apply()
+    assert response.status_code == 200
+    saved = response.json()
+    pid, chapter = saved["project_id"], saved["chapter_id"]
+    assert saved["state_version"] == 1 and saved["project_only"]
+    assert (await apply()).json() == saved
+    assert (await apply(paths=paths[:1])).status_code == 409
+    assert not await db.scalar(select(ReadingJob))
+    assert not await db.scalar(select(CanonRevision))
+    assert not await db.scalar(select(ReaderDraft))
+    assert not await db.scalar(select(StoryRevision))
+    state = (await client.get("canon/stories/" + pid)).json()
+    assert state["project_only"] and state["revision_id"] is None and state["library_id"] is None
+    assert state["references"] == [] and not state["lookup_job_id"]
+    opening, = state["openings"]
+    payload = dict(project_id=pid, chapter_id=chapter, request_id="try", opening_id=opening["id"])
+    assert (await client.post("reading/runs", json={**payload, "opening_id": "z" * 26})).status_code == 422
+    run = (await client.post("reading/runs", json=payload)).json()["run_id"]
+    assert (await db.scalar(select(ReaderDraft))).text == "潮水初涨。"
+    assert await reading_jobs.run_once()
+    assert provider.writes and provider.checks
+    for msg in [provider.writes[0]["messages"], provider.checks[0]]:
+        assert "潮水初涨" in str(msg) and "在海边修船" in str(msg) and "隐秘暗号" not in str(msg)
+    view = (await client.get("reading/runs/" + run)).json()
+    assert view["stamp"]["revision_id"] is None
+    assert any(e["kind"] == "unverified" for e in view["events"])
+    assert not (await db.get(Chapter, chapter)).plain_text
+    assert not await db.scalar(select(StoryRevision))
+    action = dict(kind="save", request_id="save", stamp=view["stamp"],
+                  draft_version=0, visible_seq=view["last_seq"] - 1)
+    assert (await client.post("reading/runs/" + run + "/actions", json=action)).status_code == 409
+    action["confirm_unverified"] = True
+    assert (await client.post("reading/runs/" + run + "/actions", json=action)).status_code == 200
+    assert await db.scalar(select(Chapter.plain_text).filter_by(id=chapter)) == "潮水初涨。\n宁舟放下船桨。"
+    assert await reading_jobs.run_once()
+    url = "canon/assets/" + saved["asset_id"] + "?project_id=" + pid
+    assert (await client.delete(url + "&expected_version=1", headers=auth(accounts[1]))).status_code == 404
+    assert (await client.delete(url + "&expected_version=0")).status_code == 409
+    assert (await client.delete(url + "&expected_version=2")).status_code == 200
+    assert (await client.get("reading/runs/" + run)).status_code == 409
+    assert (await client.get("reading/runs/" + run + "/draft")).status_code == 409
+    assert not (await client.get("canon/stories/" + pid)).json()["openings"]
+    assert (await apply()).status_code == 409

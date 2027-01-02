@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.models import ProjectBinding, ReadingJob, User
 from app.models.canon import StoryStartRequest
 from app.schemas.canon import (
-    AssetPreview, AssetSelection,
+    ApplyAsset, AssetPreview, AssetReceipt, AssetSelection,
     EvidenceView, ImportPreview, ImportRequest, ImportScope, JobView, LibraryChoice, RefreshJobs,
     RefreshRequest, RevisionDiff, StartStory, StoryStart, StoryState, SwitchRevision,
 )
@@ -37,7 +37,7 @@ async def list_libraries(
     return await library_choices(db, current_user.id, title.strip())
 
 
-@router.post("/stories")
+@router.post("/stories", response_model_exclude_defaults=True)
 async def start_story(
     data: StartStory,
     db: AsyncSession = Depends(get_db),
@@ -47,32 +47,39 @@ async def start_story(
     if previous := await replay_start(db, owner_id, data):
         return previous
 
-    choice = await resolve_revision(db, owner_id, data)
+    result = await _prepare_story(db, owner_id, data)
+    await db.commit()
+    return result
+
+
+async def _prepare_story(db, owner_id, data):
+    if data.project_only and (data.revision_id or data.edition or data.canon_cutoff or data.divergence_at is not None):
+        raise HTTPException(422, "仅本篇不能指定原作版本或进度")
+    choice = None if data.project_only else await resolve_revision(db, owner_id, data)
     rules = parse_wish(data)
     project, first = await prepare_project(
-        db, owner_id, ProjectCreate(title=data.title, type="fanfiction", source_work=data.title, premise=data.wish)
+        db, owner_id, ProjectCreate(title=data.title, type="fanfiction",
+                                    source_work=data.title if choice else None, premise=data.wish)
     )
-    binding = ProjectBinding(project_id=project.id, revision_id=choice.revision_id,
+    binding = ProjectBinding(project_id=project.id, revision_id=choice.revision_id if choice else None,
+                             project_only=data.project_only,
                              canon_cutoff=data.canon_cutoff or 0, divergence_at=data.divergence_at, state_version=0)
     db.add(binding)
     for rule in rules:
         rule.project_id = project.id
     db.add_all(rules)
     result = StoryStart(project_id=project.id, chapter_id=first.id, revision_id=binding.revision_id,
-                        state_version=binding.state_version, lookup_pending=choice.status == "empty")
+                        project_only=data.project_only, state_version=binding.state_version,
+                        lookup_pending=bool(choice and choice.status == "empty"))
     db.add(StoryStartRequest(owner_id=owner_id, request_id=data.request_id, payload_hash=payload_hash(data),
                              **result.model_dump()))
-    await queue_initial_lookup(db, owner_id, choice)
-    await db.commit()
+    if choice:
+        await queue_initial_lookup(db, owner_id, choice)
+    await db.flush()
     return result
 
 
-@router.post("/assets/preview")
-async def preview_asset(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> AssetPreview:
+async def _upload(request: Request, schema):
     # Bound the entire request before the multipart parser can spool a file to disk.
     limit = card_import.MAX_UPLOAD + 65536
 
@@ -99,17 +106,60 @@ async def preview_asset(
     try:
         project_id, file = form.get("project_id"), form.get("file")
         if (len(form.multi_items()) != len(form) or set(form) - {"project_id", "file", "selection"}
-                or not isinstance(file, MultipartFile) or not isinstance(project_id, str)
-                or len(project_id) != 26 or not project_id.isalnum()):
-            raise HTTPException(422, "需要本篇编号和单个文件")
+                or not isinstance(file, MultipartFile) or (project_id is not None and (
+                    not isinstance(project_id, str) or len(project_id) != 26 or not project_id.isalnum()))):
+            raise HTTPException(422, "本篇编号无效或文件缺失")
         try:
-            selection = AssetSelection.model_validate_json(form["selection"]) if "selection" in form else None
+            selection = schema.model_validate_json(form["selection"]) if "selection" in form else None
         except ValueError:
             raise HTTPException(422, "选择或摘要无效")
         raw = await file.read(card_import.MAX_UPLOAD + 1)
     finally:
         await form.close()
+    return project_id, raw, selection
+
+
+@router.post("/assets/preview")
+async def preview_asset(request: Request, db: AsyncSession = Depends(get_db),
+                        current_user: User = Depends(get_current_user)) -> AssetPreview:
+    project_id, raw, selection = await _upload(request, AssetSelection)
     return await card_import.preview_asset(db, current_user.id, project_id, raw, selection)
+
+
+@router.post("/assets/apply")
+async def apply_asset(request: Request, db: AsyncSession = Depends(get_db),
+                      current_user: User = Depends(get_current_user)) -> AssetReceipt:
+    project_id, raw, selection = await _upload(request, ApplyAsset)
+    if not selection or bool(project_id) == bool(selection.story):
+        raise HTTPException(422, "请指定现有作品或填写新故事")
+    owner = current_user.id
+    fingerprint, previous = await card_import.claim_import(db, owner, project_id, raw, selection)
+    if previous:
+        return previous
+    preview = await card_import.preview_asset(db, owner, project_id, raw, selection, lock=True)
+    new = None
+    if selection.story:
+        data = StartStory(**selection.story.model_dump(), project_only=True, request_id=selection.request_id)
+        if await replay_start(db, owner, data):
+            raise HTTPException(409, "建篇编号已使用")
+        new = await _prepare_story(db, owner, data)
+    receipt = await card_import.save_asset(db, owner, preview, selection, fingerprint, new)
+    await db.commit()
+    return receipt
+
+
+@router.get("/assets")
+async def list_assets(project_id: str, db: AsyncSession = Depends(get_db),
+                      current_user: User = Depends(get_current_user)):
+    return await card_import.list_assets(db, current_user.id, project_id)
+
+
+@router.delete("/assets/{asset_id}")
+async def remove_asset(asset_id: str, project_id: str, expected_version: int, db: AsyncSession = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    version = await card_import.remove_asset(db, current_user.id, project_id, asset_id, expected_version)
+    await db.commit()
+    return {"state_version": version}
 
 
 @router.post("/imports")

@@ -21,8 +21,8 @@ export async function resume(project: string) {
   return (await apiClient.get<Resume | null>('/reading/projects/' + project + '/resume')).data
 }
 
-export async function startRun(project_id: string, chapter_id: string, request_id: string) {
-  return (await apiClient.post<{ run_id: string }>(runs, { project_id, chapter_id, request_id })).data.run_id
+export async function startRun(project_id: string, chapter_id: string, request_id: string, opening_id?: string) {
+  return (await apiClient.post<{ run_id: string }>(runs, { project_id, chapter_id, request_id, opening_id })).data.run_id
 }
 
 export async function readRun(id: string) {

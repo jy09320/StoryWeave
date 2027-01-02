@@ -16,9 +16,9 @@ export interface AssetItem {
 }
 
 export interface AssetPreview {
-  project_id: string
+  project_id: string | null
   scope: 'project'
-  revision_id: string
+  revision_id: string | null
   state_version: number
   source_epoch: number
   spec: 'chara_card_v2' | 'chara_card_v3' | 'world_info'
@@ -34,6 +34,30 @@ export interface AssetSelection {
   digest: string
   paths: string[]
   accept_truncation: boolean
+}
+
+export interface AssetVisibility {
+  audience: 'manual' | 'everyone' | 'named'
+  knowers: string[]
+  from_chapter: number
+  canon_from: number
+  locked: boolean
+}
+
+export interface ApplyAsset extends AssetSelection {
+  request_id: string
+  expected_version: number
+  story?: { title: string; wish: string }
+  visibility: Record<string, AssetVisibility>
+  acknowledge_conflicts: boolean
+}
+
+export interface SavedAsset {
+  id: string
+  name: string
+  spec: string
+  current: boolean
+  entries: { id: string; item: AssetItem; visibility: AssetVisibility }[]
 }
 
 export type ImportScope = 'project' | 'library'
@@ -71,10 +95,12 @@ export interface EvidenceView extends EvidenceItem {
 }
 
 export interface StoryState {
-  library_id: string
+  library_id: string | null
+  project_only: boolean
+  openings: { id: string; text: string }[]
   title: string
   edition: string
-  revision_id: string
+  revision_id: string | null
   state_version: number
   source_epoch: number
   lookup_job_id: string | null

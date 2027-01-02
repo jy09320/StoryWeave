@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -38,10 +38,13 @@ class CanonRevision(Base):
 
 class ProjectBinding(Base):
     __tablename__ = "project_bindings"
+    __table_args__ = (CheckConstraint("project_only = (revision_id IS NULL)", name="binding_pin_mode"),)
+    project_only: Mapped[bool] = mapped_column(default=False, server_default="false")
+    asset_epoch: Mapped[int] = mapped_column(default=0, server_default="0")
 
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     # A pinned revision must survive until the story releases it.
-    revision_id: Mapped[str] = mapped_column(ForeignKey("canon_revisions.id", ondelete="NO ACTION"), index=True)
+    revision_id: Mapped[str | None] = mapped_column(ForeignKey("canon_revisions.id", ondelete="NO ACTION"), index=True)
     canon_cutoff: Mapped[int | None] = mapped_column(Integer)
     divergence_at: Mapped[int | None] = mapped_column(Integer)
     state_version: Mapped[int] = mapped_column(Integer, default=0)
@@ -63,13 +66,15 @@ class StoryStartRequest(Base):
     """The original response remains stable after a binding or chapter changes."""
 
     __tablename__ = "story_start_requests"
+    __table_args__ = (CheckConstraint("project_only = (revision_id IS NULL)", name="receipt_pin_mode"),)
+    project_only: Mapped[bool] = mapped_column(default=False, server_default="false")
 
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     payload_hash: Mapped[str] = mapped_column(String(64))
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), unique=True)
     chapter_id: Mapped[str] = mapped_column(String(26))
-    revision_id: Mapped[str] = mapped_column(String(26))
+    revision_id: Mapped[str | None] = mapped_column(String(26))
     state_version: Mapped[int] = mapped_column(Integer)
     lookup_pending: Mapped[bool] = mapped_column(Boolean)
 

@@ -391,3 +391,81 @@ async def test_withdrawal_while_resolving_invalidates_evidence(client, db, accou
     with pytest.raises(HTTPException) as stale:
         await reading_context.resolve_context(db, accounts[0].id, StoryPoint(**params(story)))
     assert stale.value.status_code == 409 and stale.value.detail["code"] == "stale_context"
+
+
+async def test_asset_filters_outbound_and_project_isolation(client, db, accounts, stories, messages):
+    from app.schemas.reading import StoryPoint
+    from app.services.reading_context import resolve_context
+    from tests.test_card_import import asset_post
+
+    a, b, _ = stories
+    pid = a["project_id"]
+    entries = [
+        dict(keys=["海潮", "夜潮"], secondary_keys=["石阶"], content="私设暗礁"),
+        dict(keys=["夜潮"], secondary_keys=["明灯"], content="次键未中"),
+        dict(keys=["光标后秘密"], content="越界暗号"),
+        dict(keys=["私设暗礁"], content="递归触发"),
+        dict(constant=True, content="未来私设"), dict(constant=True, content="仅限守塔人"),
+        dict(constant=True, content="未授权资料"), dict(constant=True, content="剧透私设"),
+        dict(constant=True, content="私设暗礁"),
+    ]
+    raw = {"entries": entries}
+    preview = (await asset_post(client, raw, pid)).json()
+    paths = [item["path"] for item in preview["items"]]
+    visibility = {p: {"audience": "everyone"} for p in paths}
+    visibility[paths[4]]["from_chapter"] = 2
+    visibility[paths[5]] = {"audience": "named", "knowers": ["守塔人"]}
+    visibility.pop(paths[6])
+    visibility[paths[7]]["canon_from"] = 9
+    sel = dict(request_id="book", expected_version=preview["state_version"], paths=paths,
+               digest=preview["digest"], visibility=visibility)
+    assert (await asset_post(client, raw, pid, sel, apply=True, headers=auth(accounts[1]))).status_code == 404
+    assert (await asset_post(client, raw, pid, {**sel, "expected_version": 20}, apply=True)).status_code == 409
+    assert (await asset_post(client, raw, pid, sel, apply=True)).status_code == 422
+    sel["acknowledge_conflicts"] = True
+    response = await asset_post(client, raw, pid, sel, apply=True)
+    assert response.status_code == 200
+    assert (await asset_post(client, raw, pid, sel, apply=True)).json() == response.json()
+    pos = params(a, cursor=len(PREFIX), pov_id="妹妹")
+    ctx = await resolve_context(db, accounts[0].id, StoryPoint(**pos))
+    assert len(ctx.assets) == 1 and ctx.assets[0].path == paths[0]
+    assert {"keyword", "secondary", "future", "unknown", "manual", "duplicate"} <= set(ctx.excluded_reasons.values())
+    assert (await client.post("ai/generate-once", json={**pos, "text": TEXT})).status_code == 200
+    prompt = str(messages[-1])
+    assert "私设暗礁" in prompt and all(item["content"] not in prompt for item in entries[1:-1])
+    assert (await client.post("ai/generate-once", json=params(b, text=""))).status_code == 200
+    assert "私设暗礁" not in str(messages[-1])
+    assert (await client.get("canon/assets", params={"project_id": pid}, headers=auth(accounts[1]))).status_code == 404
+    assert not (await client.get("canon/assets", params={"project_id": b["project_id"]})).json()
+    asset_id = response.json()["asset_id"]
+    assert (await client.delete("canon/assets/" + asset_id, params={
+        "project_id": pid, "expected_version": response.json()["state_version"]})).status_code == 200
+    assert not (await resolve_context(db, accounts[0].id, StoryPoint(**pos))).assets
+
+
+@pytest.mark.parametrize("messages", ["revise"], indirect=True)
+async def test_filtered_assets_shared_with_revision_and_memory(client, stories, db, accounts, messages):
+    from app.services.reading_memory import _extract
+    from app.services.reading_context import resolve_context
+    from app.schemas.reading import StoryPoint
+    from tests.test_card_import import asset_post
+
+    a = stories[0]
+    pid = a["project_id"]
+    raw = {"entries": [{"key": ["石阶"], "content": "雾港锚链"},
+                       {"key": ["读完信"], "content": "密信暗号"}]}
+    preview = (await asset_post(client, raw, pid)).json()
+    paths = [item["path"] for item in preview["items"]]
+    selection = dict(request_id="pipeline", expected_version=preview["state_version"], paths=paths,
+                     digest=preview["digest"], visibility={p: {"audience": "everyone", "locked": True} for p in paths})
+    assert (await asset_post(client, raw, pid, selection, apply=True)).status_code == 200
+    pos = params(a, cursor=len(PREFIX))
+    result = await client.post("ai/continuation/debug", json={**pos, "text": TEXT})
+    assert result.status_code == 200 and len(messages) == 5
+    ctx = await resolve_context(db, accounts[0].id, StoryPoint(**pos))
+    assert ctx.assets[0].locked and ctx.assets[0].id not in ctx.fact_ids
+    await _extract(await ai_service.resolve_runtime_config(), ctx, PREFIX)
+    assert len(messages) == 6
+    for call in messages:
+        assert "雾港锚链" in str(call) and "密信暗号" not in str(call)
+        assert "雾港锚链" not in call[0]["content"]

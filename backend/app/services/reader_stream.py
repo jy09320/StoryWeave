@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import async_session
-from app.models import Project, ReadingJob, User
+from app.models import Project, ProjectBinding, ReadingJob, User
 from app.models.reading import ReaderDraft, ReaderReceipt, ReadingEvent, ReadingRun
 from app.schemas.reading import DraftView, ReaderEvent, ReadingContext, RunView, StartRun, StoryPoint
 from app.services import reading_jobs
@@ -249,37 +249,46 @@ async def checked_segments(
         yield ReaderEvent(seq=seq + 1, kind="done", review_status="unverified" if unverified else "checked")
 
 
-async def _validate_source(db, run, *, lock=False):
+async def _validate_source(db, run, epoch, *, lock=False):
     # Validate the original pin even after a switch. T8 checks the current
     # stamp before adoption. Readers may still compare non-revoked history.
     stamp = run.snapshot["stamp"]
-    library = await _library(db, run.owner_id, stamp["revision_id"], lock=lock)
-    epoch = await _epoch(db, run.owner_id, run.project_id, library.id, stamp["revision_id"])
+    if stamp["revision_id"] is not None:
+        library = await _library(db, run.owner_id, stamp["revision_id"], lock=lock)
+        epoch += await _epoch(db, run.owner_id, run.project_id, library.id, stamp["revision_id"])
     if epoch != stamp["source_epoch"]:
         raise HTTPException(409, {"code": "stale_context", "changes": ["source_epoch"]})
 
 
-async def find_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
-    query = (select(ReadingRun).join(Project, Project.id == ReadingRun.project_id)
+async def find_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False, validate=False) -> ReadingRun:
+    # Read the asset epoch with the run. Streaming guards run for every published event.
+    query = (select(ReadingRun, ProjectBinding.asset_epoch, ProjectBinding.project_only)
+             .join(Project, Project.id == ReadingRun.project_id)
+             .join(ProjectBinding, ProjectBinding.project_id == Project.id)
              .join(User, User.id == ReadingRun.owner_id)
              .where(ReadingRun.id == run_id, ReadingRun.owner_id == owner_id,
                     Project.owner_id == owner_id, User.is_active).execution_options(populate_existing=True))
-    run = await db.scalar(query.with_for_update(of=ReadingRun) if lock else query)
-    if not run:
+    row = (await db.execute(query.with_for_update(of=ReadingRun) if lock else query)).one_or_none()
+    if not row:
         raise HTTPException(404, "Run not found")
+    run, epoch, project_only = row
+    if validate:
+        if project_only != (run.snapshot["stamp"]["revision_id"] is None):
+            raise HTTPException(404, "Story not found")
+        await _validate_source(db, run, epoch, lock=lock)
     return run
 
 
 async def owned_run(db: AsyncSession, owner_id: str, run_id: str, *, lock=False) -> ReadingRun:
-    run = await find_run(db, owner_id, run_id, lock=lock)
-    await _validate_source(db, run, lock=lock)
-    return run
+    return await find_run(db, owner_id, run_id, lock=lock, validate=True)
 
 
 async def start_run(db: AsyncSession, owner_id: str, request: StartRun) -> str:
     if not settings.OUKI_READER_ENABLED:
         raise HTTPException(403, "Reader disabled")
     payload = request.model_dump(exclude={"request_id"})
+    if request.opening_id is None:
+        payload.pop("opening_id")
     run_id = await reading_jobs.enqueue(db, "reader", owner_id, request.request_id, payload)
     if await db.get(ReadingRun, run_id):
         await owned_run(db, owner_id, run_id)
@@ -288,6 +297,10 @@ async def start_run(db: AsyncSession, owner_id: str, request: StartRun) -> str:
     db.add(ReadingRun(id=run_id, owner_id=owner_id, project_id=request.project_id,
                       chapter_id=request.chapter_id, snapshot=ctx.model_dump(mode="json")))
     await db.flush()
+    if ctx.opening:
+        # Revision zero is a seed. Until edited, visible generated segments follow it.
+        db.add(ReaderDraft(run_id=run_id, draft_version=0, visible_seq=0, text=ctx.opening))
+        await db.flush()
     return run_id
 
 

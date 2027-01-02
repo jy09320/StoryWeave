@@ -1,6 +1,6 @@
 import { apiClient } from '@/lib/api-client'
 import type {
-  AssetPreview, AssetSelection, EvidenceView, ImportPreview, ImportScope, RevisionDiff, SourceJob, StoryState,
+  ApplyAsset, AssetPreview, AssetSelection, EvidenceView, ImportPreview, ImportScope, RevisionDiff, SavedAsset, SourceJob, StoryState,
 } from '@/types/canon'
 import type { StoryStart } from '@/types/reading'
 
@@ -40,14 +40,31 @@ export async function readJob(id: string, signal: AbortSignal) {
   return (await apiClient.get<SourceJob>('/canon/jobs/' + id, { signal })).data
 }
 
-export async function previewAsset(projectId: string, file: File, signal: AbortSignal, selection?: AssetSelection) {
+function assetForm(projectId: string | undefined, file: File, selection?: AssetSelection) {
   const form = new FormData()
-  form.append('project_id', projectId)
+  if (projectId) form.append('project_id', projectId)
   form.append('file', file)
   if (selection) form.append('selection', JSON.stringify(selection))
-  return (await apiClient.post<AssetPreview>('/canon/assets/preview', form, {
+  return form
+}
+
+export async function previewAsset(projectId: string | undefined, file: File, signal: AbortSignal, selection?: AssetSelection) {
+  return (await apiClient.post<AssetPreview>('/canon/assets/preview', assetForm(projectId, file, selection), {
     signal, headers: { 'Content-Type': 'multipart/form-data' },
   })).data
+}
+
+export async function applyAsset(projectId: string | undefined, file: File, data: ApplyAsset) {
+  return (await apiClient.post<{ project_id: string }>('/canon/assets/apply', assetForm(projectId, file, data),
+    { headers: { 'Content-Type': 'multipart/form-data' } })).data
+}
+
+export async function listAssets(project_id: string, signal: AbortSignal) {
+  return (await apiClient.get<SavedAsset[]>('/canon/assets', { params: { project_id }, signal })).data
+}
+
+export async function removeAsset(project_id: string, id: string, expected_version: number) {
+  await apiClient.delete('/canon/assets/' + id, { params: { project_id, expected_version } })
 }
 
 export async function previewImport(

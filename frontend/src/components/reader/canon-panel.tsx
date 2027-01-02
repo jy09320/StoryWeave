@@ -64,7 +64,7 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
   const job = useSourceJob(owner, projectId, lookup)
   const result = job.data?.result?.code
 
-  const selected = selection || data?.revision_id
+  const selected = selection || data?.revision_id || ''
   const diff = useQuery({
     queryKey: [...key, 'diff', selected, data?.state_version, data?.source_epoch],
     enabled: tab === 'sources' && !!selected && selected !== data?.revision_id,
@@ -112,13 +112,24 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
     setTab('sources')
   }
 
+  const assets = <AssetPreviewPanel projectId={projectId} version={data.state_version}
+    key={[data.revision_id, data.state_version, data.source_epoch].join('-')}
+    onSaved={async () => { await changed(); setNotice('本篇资料已更新。') }} />
+  const { library_id, revision_id } = data
+  if (data.project_only || !library_id || !revision_id) return <div className="min-w-0 space-y-4 text-sm leading-6">
+    <h3 className="font-serif text-lg">{data.title} · 仅本篇</h3>
+    <p>这篇故事没有绑定原作。资料只在本篇使用。</p>
+    {assets}
+    {notice && <p role="status">{notice}</p>}
+    {workspace && <Link className="text-primary underline" to={'/projects/' + projectId + '/read'}>返回阅读页</Link>}
+  </div>
   return <div className="min-w-0 space-y-4 text-sm leading-6">
     <header className="rounded-xl bg-muted/50 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-serif text-lg font-semibold">{data.title} · {data.edition || '未标版次'}</h3>
         <Button size="sm" variant="outline" disabled={busy || job.isFetching || ['running', 'queued'].includes(job.data?.status ?? '')}
           onClick={() => perform(async () => {
-            setJobId(await checkUpdates(data.library_id, data.revision_id))
+            setJobId(await checkUpdates(library_id, revision_id))
           })}><ArrowsClockwise />检查更新</Button>
       </div>
       <p>本篇使用 {active && versionName(active)}</p>
@@ -127,7 +138,7 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
       {!!data.candidate_revision_ids.length && <p className="text-primary">有 {data.candidate_revision_ids.length} 份修订待核对</p>}
     </header>
     <div className="flex flex-wrap gap-2">
-      <Button variant={tab === 'sources' ? 'default' : 'outline'} onClick={() => choose(data.revision_id)}>原作资料</Button>
+      <Button variant={tab === 'sources' ? 'default' : 'outline'} onClick={() => choose(revision_id)}>原作资料</Button>
       <Button variant={tab === 'imports' ? 'default' : 'outline'} onClick={() => {
         setPending(undefined); setNotice(''); setTab('imports')
       }}>导入资料</Button>
@@ -135,9 +146,8 @@ function Library({ projectId, owner, chapters, workspace, revisionId, onSwitch }
         setPending(undefined); setNotice(''); setTab('assets')
       }}>角色卡与世界书</Button>
     </div>
-    {tab === 'assets' ? <AssetPreviewPanel projectId={projectId}
-      key={[data.revision_id, data.state_version, data.source_epoch].join('-')} />
-      : tab === 'imports' ? <CanonImport key={data.revision_id} projectId={projectId} revisionId={data.revision_id}
+    {tab === 'assets' ? assets
+      : tab === 'imports' ? <CanonImport key={revision_id} projectId={projectId} revisionId={revision_id}
       stateVersion={data.state_version} references={data.project_references} inspect={setEvidence} changed={changed}
       review={id => { choose(id); void state.refetch() }} /> : <>
       <label className="grid gap-2 font-medium">核对版本

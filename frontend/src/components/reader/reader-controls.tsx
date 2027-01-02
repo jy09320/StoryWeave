@@ -72,8 +72,11 @@ export function ReaderControls({ run, previous, open, onCancel, outOfDate, stopp
   const [setup, setSetup] = useState(false)
   const article = useRef<HTMLElement>(null)
   const parts = run.events.filter(e => e.kind === 'segment' || e.kind === 'unverified')
+  if (run.draft?.draft_version === 0) {
+    parts.unshift({ seq: 0, kind: 'unverified', text: run.draft.text, evidence_ids: [] })
+  }
   const generated = parts.map(e => e.text).join('\n')
-  const [draft, setDraft] = useState<Draft | null>(run.draft ?? null)
+  const [draft, setDraft] = useState<Draft | null>(run.draft?.draft_version ? run.draft : null)
   const [saved, setSaved] = useState(draft)
   const [saving, setSaving] = useState(false)
   const [busy, setBusy] = useState(false)

@@ -34,13 +34,17 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
       const project = await getProject(projectId)
       const enabled = await readerEnabled()
       if (!enabled) return { project, enabled }
-      const id = target?.id ?? (await resume(projectId))?.run_id
+      const last = target ? undefined : await resume(projectId)
+      const id = target?.id ?? last?.run_id
       if (!id) return { project, enabled }
       const run = await readRun(id).catch(error => {
         if (error instanceof ReaderConflict) return null
         throw error
       })
-      if (!run) return { project, enabled, unavailable: true }
+      if (!run) {
+        const position = last ?? await resume(projectId)
+        return { project, enabled, unavailable: true, chapterId: position?.chapter_id }
+      }
       if (run.project_id !== projectId) throw new Error('无法打开这本书')
       return { project, enabled, run }
     },
@@ -53,10 +57,10 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
   })
   useSourceJob(owner, projectId, state.data?.lookup_job_id)
   const basis = run?.action?.stamp ?? run?.stamp
-  const outOfDate = !!basis && !!state.data?.revision_id && state.data.state_version >= basis.state_version &&
+  const outOfDate = !!basis && !!state.data && state.data.state_version >= basis.state_version &&
     (state.data.revision_id !== basis.revision_id || state.data.state_version !== basis.state_version ||
      state.data.source_epoch !== basis.source_epoch)
-  const chapter = project?.chapters.find(ch => ch.id === run?.chapter_id) ?? project?.chapters[0]
+  const chapter = project?.chapters.find(ch => ch.id === (run?.chapter_id ?? book.data?.chapterId)) ?? project?.chapters[0]
   const open = (id: string, previous?: Run) => {
     void state.refetch()
     setTarget({ id, previous })
@@ -69,7 +73,7 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
           <Link className="flex items-center gap-2 hover:text-primary" to="/workspace"><ArrowLeft />工作台</Link>
           <span className="hidden truncate sm:inline">{project?.title}</span>
           {project?.state_version != null && <CanonPanel projectId={projectId} chapters={project.chapters}
-            revisionId={run?.stamp.revision_id} updates={state.data?.candidate_revision_ids?.length} onSwitch={() => { void book.refetch() }} />}
+            revisionId={run?.stamp.revision_id ?? undefined} updates={state.data?.candidate_revision_ids?.length} onSwitch={() => { void book.refetch() }} />}
           {chapter && <Link className="shrink-0 hover:text-primary" to={'/projects/' + projectId + '/editor/' + chapter.id}>编辑正文</Link>}
         </nav>
         {book.isPending && <p className="py-12">正在翻开上次读到的章节…</p>}
@@ -84,7 +88,8 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
             <p className="mb-6 whitespace-pre-wrap break-words font-serif text-lg leading-9">{chapter.plain_text}</p>}
           {run ? <Pages key={run.run_id + ':' + attempt} initial={run} previous={target?.previous} outOfDate={outOfDate}
             positionKey={['ouki', owner, projectId, run.run_id].join(':')} open={open} />
-            : enabled ? <Begin project={projectId} chapter={chapter.id} open={open} />
+            : enabled ? <Begin key={chapter.id + ':' + state.data?.state_version} project={projectId} chapter={chapter.id}
+              openings={chapter.plain_text || chapter.order_index !== 1 ? [] : state.data?.openings ?? []} open={open} />
               : <p>试读暂未开放，已采纳的章节仍可编辑。</p>}
         </>}
       </div>
@@ -92,18 +97,32 @@ function Book({ owner, projectId }: { owner: string; projectId: string }) {
   )
 }
 
-function Begin({ project, chapter, open }: { project: string; chapter: string; open: (id: string) => void }) {
+function Begin({ project, chapter, open, openings }: {
+  project: string; chapter: string; open: (id: string) => void; openings: { id: string; text: string }[]
+}) {
   const [setup, setSetup] = useState(false)
-  const [key] = useState(() => crypto.randomUUID())
+  const [opening, setOpening] = useState('')
+  const [key, setKey] = useState(() => crypto.randomUUID())
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   return <>
     <ModelSetup open={setup} close={() => setSetup(false)} />
+    {!!openings.length && <fieldset disabled={busy} className="mb-6 space-y-3 rounded-xl border p-4">
+      <legend>选择开篇草稿</legend>
+      <label className="block"><input type="radio" name="opening" checked={!opening}
+        onChange={() => { setOpening(''); setKey(crypto.randomUUID()) }} /> 直接生成</label>
+      {openings.map(item => <label key={item.id} className="flex gap-3">
+        <input type="radio" name="opening" checked={opening === item.id}
+          onChange={() => { setOpening(item.id); setKey(crypto.randomUUID()) }} />
+        <span className="max-h-36 overflow-auto whitespace-pre-wrap break-words">{item.text}</span>
+      </label>)}
+      <p className="text-sm text-muted-foreground">开始试读后，选中的开篇会和续写一起进入草稿。采纳后才写入正文。</p>
+    </fieldset>}
     <Button disabled={busy} onClick={async () => {
     setBusy(true)
     try {
       if (!(await getAIRuntimeSettings()).api_key_masked) return setSetup(true)
-      open(await startRun(project, chapter, key))
+      open(await startRun(project, chapter, key, opening || undefined))
     }
     catch { setFailed(true) }
     finally { setBusy(false) }

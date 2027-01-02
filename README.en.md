@@ -16,7 +16,7 @@ After generation, **深度检查** makes one optional call to your provider. It 
 
 ## Review sources and reuse a revision
 
-In **资料与版本**, select **角色卡与世界书** to [preview a V2 or V3 card or a World Info file](docs/character-card-preview.md). The server checks the file in memory. This preview does not save story data or call a model.
+In **资料与版本**, select **角色卡与世界书** to [import a V2 or V3 card or a World Info file](docs/character-card-preview.md). With reading enabled, **用角色卡开篇** starts a private story without a canon library. Entries stay out of prompts until you set their visibility. Preview, save and removal make no model calls. Choose an opening and press **开始试读** to generate a draft.
 
 Open **资料与版本** in the reader. Paste material or upload a TXT or Markdown file up to 500 KB. The server retains the source for preview. The default scope applies only to this story after confirmation. Choose **更正原作资料** explicitly to propose a library revision. Check the original paragraph, conflicts and affected chapters before confirming.
 

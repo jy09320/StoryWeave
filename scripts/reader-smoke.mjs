@@ -548,6 +548,8 @@ async function test_switch_account_and_start_another_story(page, origin) {
 async function test_preview_assets(page, origin) {
   const button = name => page.getByRole('button', { name, exact: true })
   const writes = [], errors = [], bodies = []
+  const imports = [], runs = []
+  let saved = false
   page.setDefaultTimeout(8000)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.addInitScript(() => localStorage.setItem('sw_token', 'one'))
@@ -560,9 +562,31 @@ async function test_preview_assets(page, origin) {
     if (req.method() !== 'GET') writes.push(path)
     if (path === '/auth/me') return send({ id: 'one', email: 'reader@example.test', is_active: true })
     if (path === '/reading/capabilities') return send({ enabled: true })
-    if (path === '/projects/p') return send({ ...project, state_version: 0 })
+    if (path === '/projects/' || path === '/characters/') return send([])
+    if (path === '/ai/runtime-settings') return send({ api_key_masked: '****' })
+    if (path === '/projects/p') return send({ ...project, state_version: saved ? 1 : 0 })
+    if (path === '/projects/q') return send({ ...project, id: 'q', state_version: 1 })
+    if (path === '/reading/projects/p/resume') return send({ run_id: 'chapter-two', chapter_id: 'c2' })
+    if (path === '/reading/runs/chapter-two') return saved
+      ? send({ error: { details: { code: 'stale_context', changes: ['source_epoch'] } } }, 409)
+      : send({ run_id: 'chapter-two', chapter_id: 'c2', project_id: 'p', status: 'done',
+        stamp: { ...stamp, revision_id: 'v' }, last_seq: 3, events: [first] })
+    if (path === '/canon/stories/q') return send({ title: '海上', revision_id: null, library_id: null,
+      project_only: true, state_version: 1, source_epoch: 1, versions: [], candidate_revision_ids: [],
+      openings: [{ id: 'opening', text: '海雾散去。' }] })
+    if (path === '/reading/runs') { runs.push(req.postDataJSON()); return send({ run_id: 'card-run' }) }
+    if (path === '/reading/runs/card-run') return send({ run_id: 'card-run', chapter_id: 'c1', project_id: 'q',
+      status: 'done', stamp: { ...stamp, revision_id: null, state_version: 1 }, last_seq: 3, events: [first],
+      draft: { draft_version: 0, visible_seq: 0, text: '海雾散去。' } })
+    if (path === '/canon/assets') return send(saved ? [{ id: 'asset', name: '宁舟', entries: [], current: true }] : [])
+    if (path === '/canon/assets/asset') { saved = false; return send({ state_version: 2 }) }
+    if (path === '/canon/assets/apply') {
+      imports.push(req.postData())
+      saved = true
+      return send({ project_id: imports.length === 1 ? 'p' : 'q', state_version: 1 })
+    }
     if (path.endsWith('/resume')) return send(null)
-    if (path === '/canon/stories/p') return send({ title: '潮汐记', revision_id: 'v', state_version: 0, source_epoch: 1,
+    if (path === '/canon/stories/p') return send({ title: '潮汐记', library_id: 'lib', revision_id: 'v', state_version: saved ? 1 : 0, source_epoch: 1,
       versions: [{ revision_id: 'v', status: 'empty' }], candidate_revision_ids: [], references: [], project_references: [] })
     if (path === '/canon/assets/preview') {
       bodies.push(req.postData())
@@ -570,6 +594,7 @@ async function test_preview_assets(page, origin) {
       const item = { original_length: 12, kept_length: 12, kind: 'opening', destination: '可选开篇草稿',
         enabled: true, keys: [], secondary_keys: [], text: '海雾散去。', conflicts: [] }
       return send({ name: '宁舟', source: 'chara', spec: 'chara_card_v2', fallback_reason: '缺少 ccv3 块，已改用 chara',
+        project_id: req.postData().includes('name="project_id"') ? 'p' : null, state_version: 0,
         digest: 'a'.repeat(64), scope: 'project', ignored: ['data.system_prompt · 不支持，已忽略'], items: [
           { ...item, path: 'data.description', kind: 'profile', destination: '本篇人物资料', original_length: 9000,
             kept_length: 8000, needs_consent: true, text: '<img src="x">'.padEnd(8000, 'x'), conflicts: ['已有同名锁定设定'] },
@@ -613,6 +638,42 @@ async function test_preview_assets(page, origin) {
   assert.equal(await dialog.getByText(/已改用 chara/).count(), 0)
   assert.equal(await dialog.locator('input[type=file]').inputValue(), '')
   assert.deepEqual(writes, Array(3).fill('/canon/assets/preview'))
+  async function prepare() {
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'card.json', mimeType: 'application/json', buffer: Buffer.from('card-fixture'),
+    })
+    await button('预览文件').click()
+    await page.getByRole('checkbox', { name: /data.first_mes/ }).check()
+    await button('核对所选').click()
+    const audience = page.getByLabel('适用范围', { exact: true })
+    assert.equal(await audience.inputValue(), 'manual')
+    await audience.selectOption('everyone')
+  }
+  await prepare()
+  await button('确认保存到本篇').click()
+  await dialog.locator('summary').filter({ hasText: /宁舟/ }).click()
+  await page.getByText(/上次试读的依据已失效/).waitFor()
+  assert.equal(await page.locator('h1').textContent(), chapters[1].title)
+  assert.match(imports[0], /"audience":"everyone"/)
+  await button('移除资料').click()
+  await button('确认移除').click()
+  await page.getByText('已保存的本篇资料').waitFor({ state: 'hidden' })
+  await page.goto(origin + '/workspace')
+  await button('用角色卡开篇').click()
+  await prepare()
+  await page.getByLabel('故事标题').fill('海上')
+  await page.getByLabel('这一篇想看什么').fill('先去灯塔')
+  await button('保存并创建故事').click()
+  await page.waitForURL('**/projects/q/read')
+  assert.equal(runs.length, 0)
+  assert.doesNotMatch(imports[1], /name="project_id"/)
+  assert.match(imports[1], /"title":"海上"/)
+  await page.getByLabel('海雾散去。').check()
+  await button('开始试读').click()
+  await page.getByText(first.text, { exact: true }).waitFor()
+  await page.getByText('海雾散去。', { exact: true }).waitFor()
+  assert.equal(runs[0].opening_id, 'opening')
+  assert.ok(writes.every(p => ['/canon/assets/preview', '/canon/assets/apply', '/canon/assets/asset', '/reading/runs'].includes(p)))
   assert.deepEqual(errors, [])
 }
 

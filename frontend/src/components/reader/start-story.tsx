@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, BookOpenText } from '@phosphor-icons/react'
 
+import { AssetPreviewPanel } from './asset-preview'
 import { storyState } from '@/services/canon'
 import { ModelSetup } from '@/components/ai/model-setup'
 import { getAIRuntimeSettings } from '@/services/ai'
@@ -31,7 +32,7 @@ export function StoryEntry() {
   if (library.isPending) return <p>正在核对原作版本…</p>
   const state = library.data
   const version = state?.versions.find(item => item.revision_id === reuse.revisionId && item.status === 'confirmed')
-  if (!state || !version) return <p>所选版本已不可用，请重新选择原作。</p>
+  if (!state?.library_id || !version) return <p>所选版本已不可用，请重新选择原作。</p>
   return <StartStoryForm key={user.id + version.revision_id} preset={{
     title: state.title, edition: state.edition, library_id: state.library_id, ...version,
   }} />
@@ -40,6 +41,7 @@ export function StoryEntry() {
 function StartStoryForm({ preset }: { preset?: LibraryChoice }) {
   const navigate = useNavigate()
   const [setup, setSetup] = useState(false)
+  const [fromCard, setFromCard] = useState(false)
   const [choices, setChoices] = useState<LibraryChoice[]>([])
   const [revision, setRevision] = useState('')
   const [busy, setBusy] = useState(false)
@@ -90,6 +92,15 @@ function StartStoryForm({ preset }: { preset?: LibraryChoice }) {
     }
   }
 
+  if (fromCard) return <section className="space-y-4 rounded-xl border p-5 text-sm leading-6">
+    <Button variant="outline" onClick={() => setFromCard(false)}>返回选择原作</Button>
+    <h2 className="font-serif text-xl">从角色卡或世界书开篇</h2>
+    <AssetPreviewPanel onSaved={async id => {
+      void queryClient.invalidateQueries({ queryKey: ['projects'] })
+      navigate('/projects/' + id + '/read')
+    }} />
+  </section>
+
   return (
     <>
     <form onSubmit={start} onChange={() => { request.current = null }} className="border-y border-primary/20 bg-surface-accent/60 px-5 py-6 sm:px-7">
@@ -99,6 +110,7 @@ function StartStoryForm({ preset }: { preset?: LibraryChoice }) {
         <Button type="button" variant="link" onClick={() => navigate('/workspace', { replace: true })}>重新选原作</Button>
       </p> : <p className="my-3 text-sm leading-6 text-muted-foreground">比如，想看《海灯纪》的守塔人在第 3 节幸存，妹妹先查清谁熄了灯，两人再重逢。</p>}
       <fieldset className="flex flex-wrap items-end gap-4 text-sm" disabled={busy}>
+        {!preset && <Button type="button" variant="outline" className="h-11" onClick={() => setFromCard(true)}>用角色卡开篇</Button>}
         <label className="grid min-w-40 grow gap-2">原作名称
           <Input name="title" defaultValue={preset?.title} readOnly={!!preset} maxLength={200} required className="h-11 bg-background"
             onChange={() => { setChoices([]); setRevision('') }} />

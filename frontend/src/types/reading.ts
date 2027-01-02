@@ -11,7 +11,8 @@ export interface StartStory {
 export interface StoryStart {
   project_id: string
   chapter_id: string
-  revision_id: string
+  revision_id: string | null
+  project_only?: boolean
   state_version: number
   lookup_pending: boolean
 }
@@ -25,7 +26,7 @@ export interface LibraryChoice {
 }
 
 export interface Stamp {
-  revision_id: string
+  revision_id: string | null
   source_epoch: number
   state_version: number
   chapter_revision_id: string

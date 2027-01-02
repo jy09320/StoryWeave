@@ -10,7 +10,8 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session
-from app.models import CanonLibrary, CanonRevision, Chapter, ProjectRule, ReadingJob
+from app.models import CanonLibrary, CanonRevision, Chapter, Project, ProjectRule, ReadingJob
+from app.models.reading import ProjectAsset, ProjectAssetEntry
 from app.models.canon import CanonEntity, CanonEvidence, CanonFact, CanonSource
 from app.models.project import generate_ulid
 from app.schemas.canon import (
@@ -111,10 +112,12 @@ async def hypothesis(db: AsyncSession, job: ReadingJob) -> dict:
 
 
 async def source_epoch(db: AsyncSession, owner_id: str, project_id: str, *, lock=False) -> int:
-    """Count permanent withdrawals for this pin. Use lock=True when accepting a candidate."""
+    """Include local imports and removals even for stories without a canon pin."""
     binding = await _binding(db, owner_id, project_id, lock=lock)
+    if binding.project_only:
+        return binding.asset_epoch
     library = await _library(db, owner_id, binding.revision_id, lock=lock)
-    return await _epoch(db, owner_id, project_id, library.id, binding.revision_id)
+    return binding.asset_epoch + await _epoch(db, owner_id, project_id, library.id, binding.revision_id)
 
 
 async def _epoch(db, owner_id, project_id, library_id, revision_id) -> int:
@@ -135,6 +138,23 @@ async def _initial_job(db, owner_id, revision_id) -> ReadingJob | None:
 
 async def story_state(db: AsyncSession, owner_id: str, project_id: str) -> StoryState:
     binding = await _binding(db, owner_id, project_id, lock=False)
+    openings = []
+    if binding.asset_epoch:
+        rows = await db.execute(select(ProjectAssetEntry.id, ProjectAssetEntry.item, ProjectAssetEntry.visibility)
+            .join(ProjectAsset).where(ProjectAsset.project_id == project_id, ProjectAsset.owner_id == owner_id,
+                ProjectAsset.revision_id == binding.revision_id, ~ProjectAsset.removed,
+                ProjectAssetEntry.item["kind"].as_string() == "opening")
+            .order_by(ProjectAsset.state_version))
+        cutoff = binding.canon_cutoff or 0
+        if binding.divergence_at is not None:
+            cutoff = min(cutoff, binding.divergence_at)
+        openings = [{"id": key, "text": item["text"]} for key, item, scope in rows
+                    if scope["audience"] == "everyone" and scope["from_chapter"] == 1 and scope["canon_from"] <= cutoff]
+    if binding.project_only:
+        return StoryState(title=await db.scalar(select(Project.title).filter_by(id=project_id)), edition="",
+                          versions=[], references=[], project_references=[], library_id=None, revision_id=None,
+                          project_only=True, openings=openings, state_version=binding.state_version,
+                          source_epoch=binding.asset_epoch, lookup_job_id=None, candidate_revision_ids=[])
     library = await _library(db, owner_id, binding.revision_id)
     job = await _initial_job(db, owner_id, binding.revision_id)
     candidates = await db.scalars(select(CanonRevision.id).where(
@@ -165,7 +185,8 @@ async def story_state(db: AsyncSession, owner_id: str, project_id: str) -> Story
                       project_references=project_refs,
                       versions=[VersionOption(revision_id=rid, status=status) for rid, status in versions],
                       library_id=library.id, revision_id=binding.revision_id, state_version=binding.state_version,
-                      source_epoch=await _epoch(db, owner_id, project_id, library.id, binding.revision_id),
+                      openings=openings,
+                      source_epoch=binding.asset_epoch + await _epoch(db, owner_id, project_id, library.id, binding.revision_id),
                       lookup_job_id=job.id if job else None,
                       candidate_revision_ids=list(candidates))
 

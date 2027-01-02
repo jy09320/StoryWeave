@@ -82,6 +82,9 @@ async def read_draft(db: AsyncSession, owner_id: str, run_id: str) -> DraftView:
     draft = await db.scalar(select(ReaderDraft).filter_by(run_id=run_id))
     if not draft:
         raise HTTPException(404, "Draft not found")
+    if draft.draft_version == 0:
+        # An untouched opening is imported material, not the reader's own edit.
+        await reader_stream.owned_run(db, owner_id, run_id)
     return reader_stream.draft_view(draft)
 
 
@@ -98,6 +101,8 @@ async def save_draft(db: AsyncSession, owner_id: str, run_id: str, data: DraftUp
     if draft is None:
         draft = ReaderDraft(run_id=run.id)
         db.add(draft)
+    elif draft.draft_version == 0:
+        await reader_stream.owned_run(db, owner_id, run_id)
     draft.text = data.text
     draft.visible_seq = data.visible_seq
     draft.draft_version = data.draft_version + 1
@@ -221,10 +226,13 @@ async def _visible_text(db, run, visible_seq, draft):
     events = [ReaderEvent.model_validate(payload) for payload in await db.scalars(
         select(ReadingEvent.payload).where(ReadingEvent.run_id == run.id, ReadingEvent.seq <= visible_seq)
         .order_by(ReadingEvent.seq))]
-    if draft and draft.visible_seq != visible_seq:
+    if draft and draft.draft_version and draft.visible_seq != visible_seq:
         raise HTTPException(409, {"code": "draft_conflict", "visible_seq": draft.visible_seq})
     segments = [event for event in events if event.kind in {"segment", "unverified"}]
-    text = draft.text if draft else "\n".join(event.text for event in segments)
+    opening = run.snapshot.get("opening")
+    if opening:
+        segments.insert(0, ReaderEvent(seq=0, kind="unverified", text=opening, review_status="unverified"))
+    text = draft.text if draft and draft.draft_version else "\n".join(event.text for event in segments)
     return text, segments
 
 

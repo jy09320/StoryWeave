@@ -80,7 +80,8 @@ async def _prefix_keys(db, binding, epoch, rows):
                ProjectRule.valid_from, ProjectRule.locked)
         .filter_by(project_id=binding.project_id).order_by(ProjectRule.id)
     )
-    inputs = [binding.revision_id, binding.canon_cutoff, binding.divergence_at, epoch, [tuple(r) for r in rules]]
+    inputs = [binding.project_only, binding.revision_id, binding.canon_cutoff, binding.divergence_at,
+              binding.asset_epoch, epoch, [tuple(r) for r in rules]]
     digest = hashlib.sha256(json.dumps(inputs).encode())
     keys = {}
     for row in rows:

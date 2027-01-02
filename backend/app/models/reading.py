@@ -119,3 +119,35 @@ class ReaderReceipt(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("reading_runs.id", ondelete="CASCADE"), index=True)
     payload_hash: Mapped[str] = mapped_column(String(64))
     result: Mapped[dict] = mapped_column(JSON)
+
+
+class ProjectAsset(Base):
+    """The receipt survives removal so a delayed retry cannot restore deleted entries."""
+
+    __tablename__ = "project_assets"
+    __table_args__ = (UniqueConstraint("owner_id", "request_id"),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    request_id: Mapped[str] = mapped_column(String(128))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    revision_id: Mapped[str | None] = mapped_column(String(26))
+    state_version: Mapped[int]
+    chapter_id: Mapped[str | None] = mapped_column(String(26))
+    name: Mapped[str] = mapped_column(String(100))
+    spec: Mapped[str] = mapped_column(String(24))
+    source: Mapped[str] = mapped_column(String(8))
+    removed: Mapped[bool] = mapped_column(default=False)
+
+
+class ProjectAssetEntry(Base):
+    __tablename__ = "project_asset_entries"
+    __table_args__ = (UniqueConstraint("asset_id", "path"),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("project_assets.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(String(128))
+    position: Mapped[int]
+    item: Mapped[dict] = mapped_column(JSON)
+    visibility: Mapped[dict] = mapped_column(JSON)

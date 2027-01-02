@@ -13,6 +13,7 @@ class ReadingGenerateRequest(AIGenerateRequest):
 
 
 class StoryPoint(BaseModel):
+    opening_id: str | None = Field(default=None, min_length=26, max_length=26)
     project_id: str
     chapter_id: str
     cursor: int | None = Field(default=None, ge=0)
@@ -22,7 +23,7 @@ class StoryPoint(BaseModel):
 class ContextStamp(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    revision_id: str
+    revision_id: str | None
     source_epoch: int
     state_version: int
     chapter_revision_id: str
@@ -121,7 +122,19 @@ class ReadingFact(BaseModel):
         return [self.id, *self.supporting_fact_ids]
 
 
+class ReadingAsset(BaseModel):
+    id: str
+    source: str
+    path: str
+    name: str
+    text: str
+    locked: bool
+    trigger: str
+
+
 class ReadingContext(BaseModel):
+    assets: list[ReadingAsset] = Field(default_factory=list)
+    opening: str | None = None
     stamp: ContextStamp
     title: str
     edition: str
@@ -138,6 +151,9 @@ class ReadingContext(BaseModel):
     verified: bool = False
 
     def metadata(self) -> dict:
-        return self.model_dump(mode="json", include={
+        result = self.model_dump(mode="json", include={
             "stamp", "fact_ids", "evidence_ids", "excluded_reasons", "verified",
         })
+        if self.assets:
+            result["asset_hits"] = [item.model_dump(include={"id", "source", "path", "trigger"}) for item in self.assets]
+        return result

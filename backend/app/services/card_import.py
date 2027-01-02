@@ -8,11 +8,15 @@ import zlib
 from typing import NoReturn
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models import User
 from app.models.canon import CanonEntity, ProjectRule
-from app.schemas.canon import AssetItem, AssetPreview, AssetSelection, ParsedAsset
+from app.models.reading import ProjectAsset, ProjectAssetEntry
+from app.schemas.canon import (
+    ApplyAsset, AssetItem, AssetPreview, AssetReceipt, AssetSelection, AssetVisibility, ParsedAsset, StoryStart,
+)
 from app.services.canon_ingest import _binding
 from app.services.canon_refresh import source_epoch
 
@@ -323,17 +327,25 @@ def validate_selection(preview: AssetPreview, selection: AssetSelection):
     return chosen
 
 
-async def preview_asset(db: AsyncSession, owner_id: str, project_id: str, raw: bytes,
-                        selection: AssetSelection | None) -> AssetPreview:
-    binding = await _binding(db, owner_id, project_id, lock=False)
+async def preview_asset(db: AsyncSession, owner_id: str, project_id: str | None, raw: bytes,
+                        selection: AssetSelection | None, *, lock=False) -> AssetPreview:
+    binding = await _binding(db, owner_id, project_id, lock=lock) if project_id else None
     asset = parse_asset(raw)
-    epoch = await source_epoch(db, owner_id, project_id)
+    epoch = await source_epoch(db, owner_id, project_id, lock=lock) if binding else 0
     locked = await db.execute(
         select(ProjectRule.subject_id, CanonEntity.name)
         .outerjoin(CanonEntity, CanonEntity.id == ProjectRule.subject_id)
         .where(ProjectRule.project_id == project_id, ProjectRule.locked)
     )
     names = {name or subject for subject, name in locked}
+    if binding and binding.asset_epoch:
+        names.update(await db.scalars(
+            select(ProjectAsset.name).join(ProjectAssetEntry)
+            .where(ProjectAsset.owner_id == owner_id, ProjectAsset.project_id == project_id,
+                   ProjectAsset.revision_id == binding.revision_id, ~ProjectAsset.removed,
+                   ProjectAssetEntry.visibility["locked"].as_boolean(),
+                   ProjectAssetEntry.item["kind"].as_string() == "profile")
+        ))
     seen = set()
     for item in asset.items:
         if asset.name in names or names.intersection(item.keys):
@@ -342,8 +354,9 @@ async def preview_asset(db: AsyncSession, owner_id: str, project_id: str, raw: b
             item.conflicts.append("文件中有相同内容，请核对")
         seen.add((item.kind, item.text))
 
-    preview = AssetPreview(**asset.model_dump(), project_id=project_id, revision_id=binding.revision_id,
-                           state_version=binding.state_version, source_epoch=epoch, digest="")
+    preview = AssetPreview(**asset.model_dump(), project_id=project_id,
+                           revision_id=binding.revision_id if binding else None,
+                           state_version=binding.state_version if binding else 0, source_epoch=epoch, digest="")
     digest = hashlib.sha256(raw)
     digest.update(owner_id.encode())
     digest.update(preview.model_dump_json().encode())
@@ -351,3 +364,94 @@ async def preview_asset(db: AsyncSession, owner_id: str, project_id: str, raw: b
     if selection:
         validate_selection(preview, selection)
     return preview
+
+
+def _receipt(asset):
+    return AssetReceipt(asset_id=asset.id, project_id=asset.project_id, chapter_id=asset.chapter_id,
+                        project_only=asset.revision_id is None, state_version=asset.state_version)
+
+
+async def claim_import(db, owner, project_id, raw, data: ApplyAsset):
+    # Serialize account-local request IDs in the same order as story creation.
+    await db.execute(select(User.id).where(User.id == owner).with_for_update())
+    fingerprint = hashlib.sha256(json.dumps(
+        [project_id, hashlib.sha256(raw).hexdigest(), data.model_dump()], sort_keys=True
+    ).encode()).hexdigest()
+    previous = await db.scalar(select(ProjectAsset).filter_by(owner_id=owner, request_id=data.request_id))
+    if not previous:
+        return fingerprint, None
+    await _binding(db, owner, previous.project_id, lock=True)
+    await db.refresh(previous)
+    if previous.removed or previous.fingerprint != fingerprint:
+        raise HTTPException(409, "本次导入已撤销或内容已变化")
+    return fingerprint, _receipt(previous)
+
+
+def _advance(binding):
+    binding.state_version += 1
+    binding.asset_epoch += 1
+    return binding.state_version
+
+
+async def save_asset(db, owner, preview: AssetPreview, data: ApplyAsset, fingerprint, new: StoryStart | None):
+    project_id = new.project_id if new else preview.project_id
+    binding = await _binding(db, owner, project_id)
+    if binding.state_version != data.expected_version or binding.revision_id != preview.revision_id:
+        raise HTTPException(409, "作品已变化，请重新预览")
+    if data.visibility.keys() - set(data.paths):
+        _invalid("visibility", "仅能设置所选条目的范围")
+    chosen = validate_selection(preview, data)
+    if new:
+        locked = set(await db.scalars(select(ProjectRule.subject_id).filter_by(project_id=project_id, locked=True)))
+        for item in chosen:
+            if preview.name in locked or locked.intersection(item.keys):
+                item.conflicts.append("新故事的愿望已锁定同名人物")
+    if any(item.conflicts for item in chosen) and not data.acknowledge_conflicts:
+        _invalid("conflicts", "请核对同名人物或重复条目，保留已有设定后重试")
+    asset = ProjectAsset(project_id=project_id, owner_id=owner, request_id=data.request_id,
+                         fingerprint=fingerprint, revision_id=binding.revision_id,
+                         state_version=_advance(binding), chapter_id=new.chapter_id if new else None,
+                         name=preview.name, spec=preview.spec, source=preview.source)
+    db.add(asset)
+    await db.flush()
+    for index, item in enumerate(chosen):
+        scope = data.visibility.get(item.path, AssetVisibility())
+        if ((scope.audience == "named") != bool(scope.knowers)
+                or any(not name.strip() or len(name) > 100 or "\x00" in name for name in scope.knowers)
+                or (binding.project_only and scope.canon_from)
+                or (item.kind == "opening" and (scope.from_chapter != 1 or scope.audience == "named"))):
+            _invalid(item.path, "请核对知情人或原作进度")
+        if scope.locked and (item.conflicts or item.kind == "opening" or scope.audience == "manual"):
+            _invalid(item.path, "冲突、开篇和仅供查阅的条目不能锁定")
+        db.add(ProjectAssetEntry(asset_id=asset.id, position=index, path=item.path,
+                                 item=item.model_dump(), visibility=scope.model_dump()))
+    await db.flush()
+    return _receipt(asset)
+
+
+async def list_assets(db, owner, project_id):
+    binding = await _binding(db, owner, project_id, lock=False)
+    rows = await db.execute(
+        select(ProjectAsset, ProjectAssetEntry).join(ProjectAssetEntry)
+        .where(ProjectAsset.owner_id == owner, ProjectAsset.project_id == project_id, ~ProjectAsset.removed)
+        .order_by(ProjectAsset.state_version, ProjectAssetEntry.position)
+    )
+    result = {}
+    for asset, entry in rows:
+        view = result.setdefault(asset.id, dict(id=asset.id, name=asset.name, spec=asset.spec,
+                                                current=asset.revision_id == binding.revision_id, entries=[]))
+        view["entries"].append(dict(id=entry.id, item=entry.item, visibility=entry.visibility))
+    return list(result.values())
+
+
+async def remove_asset(db, owner, project_id, asset_id, expected_version):
+    binding = await _binding(db, owner, project_id)
+    asset = await db.scalar(select(ProjectAsset).filter_by(id=asset_id, project_id=project_id, owner_id=owner))
+    if not asset or asset.removed:
+        raise HTTPException(404, "本篇资料不存在")
+    if binding.state_version != expected_version:
+        raise HTTPException(409, "请重新核对作品版本")
+    await db.execute(delete(ProjectAssetEntry).filter_by(asset_id=asset.id))
+    asset.name = ""
+    asset.removed = True
+    return _advance(binding)

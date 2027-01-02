@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { previewAsset } from '@/services/canon'
 import type { AssetItem, AssetPreview } from '@/types/canon'
+import { AssetConfirmation, SavedAssets } from './asset-confirmation'
 
 const formats = { chara_card_v2: '角色卡 V2', chara_card_v3: '角色卡 V3', world_info: '世界书' }
 const conditions = { and_any: '至少命中一个', and_all: '全部命中', not_any: '均不命中', not_all: '不能全部命中', none: '无' }
@@ -26,7 +27,9 @@ function Entry({ item, selected, toggle }: { item: AssetItem; selected: boolean;
   </article>
 }
 
-export function AssetPreviewPanel({ projectId }: { projectId: string }) {
+export function AssetPreviewPanel({ projectId, version, onSaved }: {
+  projectId?: string; version?: number; onSaved: (projectId: string) => Promise<void>
+}) {
   const input = useRef<HTMLInputElement>(null)
   const pending = useRef<AbortController | null>(null)
   const [file, setFile] = useState<File>()
@@ -88,7 +91,8 @@ export function AssetPreviewPanel({ projectId }: { projectId: string }) {
   }
 
   return <section className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
-    <p>仅预览本篇私设。文件会发送到当前服务器核对，不保存、不加入原作库，也不会用于生成。</p>
+    {projectId && version !== undefined && <SavedAssets projectId={projectId} version={version} onSaved={onSaved} />}
+    <p>文件会发送到当前服务器核对。确认保存前不写入作品。所选资料仅用于本篇，不加入原作库。</p>
     <label className="grid min-w-0 gap-1 text-muted-foreground">
       角色卡 V2 / V3（JSON 或 PNG）或世界书（JSON）。文件上限 8 MiB，JSON 上限 1 MiB。
       <input ref={input} type="file" accept=".json,.png" disabled={busy}
@@ -124,5 +128,7 @@ export function AssetPreviewPanel({ projectId }: { projectId: string }) {
       </Button>
       {file && <Button variant="outline" onClick={() => reset()}>取消预览</Button>}
     </div>
+    {checked && file && preview && <AssetConfirmation file={file} preview={preview} selected={selected}
+      consent={!!needsConsent && consent} onSaved={async id => { reset(); await onSaved(id) }} />}
   </section>
 }
