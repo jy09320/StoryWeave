@@ -19,7 +19,7 @@ from app.services.llm_error_wrapper import failure_kind
 from app.services.ai_service import ai_service, writer_options
 from app.services.canon_ingest import _library
 from app.services.canon_refresh import _epoch
-from app.services.continuity_checker_service import CONFLICT_FIELDS, continuity_checker_service as checker
+from app.services.continuity_checker_service import continuity_checker_service as checker
 from app.services.draft_reviser_service import spot_fix
 from app.services.reading_context import (
     WRITER_SYSTEM_PROMPT, model_facts, reading_bundle, reading_prompt, resolve_context, writer_prompt,
@@ -84,6 +84,22 @@ def _boundary_issue(text: str, ctx: ReadingContext) -> str | None:
     return None
 
 
+def _without_echo(text: str, tail: str) -> str:
+    # Match a complete final paragraph only. A short refrain or quoted reply may be intentional.
+    anchor = tail.rstrip().rsplit("\n", 1)[-1].strip()
+    if (len(anchor) >= 12 and anchor[0] not in '“「『"' and anchor[-1] in '。！？.!?”」』"'
+            and text.startswith(anchor)):
+        return text[len(anchor):].lstrip()
+    return text
+
+
+def _stop_on_provider_error(exc: Exception) -> None:
+    # Some adapters wrap an HTTP error with a safe RuntimeError.
+    for error in (exc, exc.__cause__):
+        if isinstance(error, Exception) and failure_kind(error) in {"quota", "throttled", "credentials"}:
+            raise error
+
+
 async def _review(text: str, ctx: ReadingContext, bundle: dict, runtime: dict | None, guard):
     if issue := _boundary_issue(text, ctx):
         return [{"issue": issue}], False
@@ -91,19 +107,15 @@ async def _review(text: str, ctx: ReadingContext, bundle: dict, runtime: dict | 
     rules = checker._build_rule_based_report(plan={}, context_bundle=bundle, draft_content=text)
     if runtime is None or not bundle["reading_fact_ids"]:
         return [], False
-    prompt = checker._build_checker_prompt(
-        request={}, plan={}, context_bundle=bundle, draft_content=text, limit=None,
-    )
     if guard:
         await guard()
     try:
         async with asyncio.timeout(CHECK_TIMEOUT):
-            raw = await checker.check_prompt(None, {}, prompt, runtime_config=runtime, retry=False)
-        report, complete = checker.parse_report(raw, bundle)
-    except Exception:
+            [(issues, complete)] = await checker.reader_reports([text], bundle, runtime)
+    except Exception as exc:
+        _stop_on_provider_error(exc)
         # A provider exception or malformed response may itself contain the candidate.
         return [], False
-    issues = [issue for field in CONFLICT_FIELDS for issue in report[field]]
     return issues, complete and rules["severity"] not in {"high", "critical"}
 
 
@@ -115,10 +127,14 @@ async def _check_paragraph(seq, text, ctx, bundle, runtime, guard):
         try:
             async with asyncio.timeout(CHECK_TIMEOUT):
                 fixed = await spot_fix(text, issues, bundle, runtime) if runtime else ""
+            fixed = _without_echo(fixed, ctx.tail)
+            if bundle["recent_paragraphs"]:
+                fixed = _without_echo(fixed, bundle["recent_paragraphs"][-1])
             if fixed and fixed != text and len(fixed.splitlines()) == 1:
                 issues, complete = await _review(fixed, ctx, bundle, runtime, guard)
                 text = fixed
-        except Exception:
+        except Exception as exc:
+            _stop_on_provider_error(exc)
             complete = False
         if issues or not complete:
             return ReaderEvent(seq=seq, kind="blocked", review_status="blocked", reason="conflict")
@@ -137,16 +153,22 @@ async def checked_segments(
 ) -> AsyncIterator[ReaderEvent]:
     """With no model configured, only local checks are possible. Never imply verification."""
     bundle = reading_bundle(context)
+    recent = bundle["recent_paragraphs"] = []
     seq = 1
     yield ReaderEvent(seq=seq, kind="progress")
     unverified = False
     try:
         async for text in _paragraphs(stream):
+            if seq == 1:
+                text = _without_echo(text, context.tail)
+                if not text:
+                    continue
             event = await _check_paragraph(seq + 1, text, context, bundle, runtime_config, guard)
             seq = event.seq
             yield event
             if event.kind == "blocked":
                 return
+            recent[:] = "\n".join([*recent[-1:], event.text])[-400:].splitlines()
             unverified |= event.kind == "unverified"
     except Exception as exc:
         reason = failure_kind(exc)
@@ -262,7 +284,7 @@ async def _produce(job, context, config):
         await _check_attempt(job)
 
     stream = ai_service.generate_plain_text_stream(
-        None, text=writer_prompt(reading_prompt(context), "每段独占一行。", {}),
+        None, text=writer_prompt(reading_prompt(context), "每段独占一行。直接写下一句，禁止复述承接点。", {}),
         instruction=WRITER_SYSTEM_PROMPT, runtime_config=config, retry=False,
         **writer_options({"owner_id": job.owner_id}),
     )

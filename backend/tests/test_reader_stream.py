@@ -165,7 +165,8 @@ async def test_checker_unavailable_or_no_citation(client, reader, provider, resp
 async def test_cited_knowledge_conflict_blocks_on_failed_repair(client, reader, provider, stories, caplog):
     provider.chunks = ["熄灯人真名就在这里。"]
     provider.check = json.dumps({"knowledge_boundary_conflicts": [
-        {"issue": "知情越界", "evidence": stories[2][2].fact_id}]})
+        {"issue": "知情越界", "evidence": stories[2][2].fact_id,
+         "quote": provider.chunks[0], "certain": True}]})
     provider.repair = RuntimeError("熄灯人真名")
     path = await start(client, reader)
     assert await reading_jobs.run_once()
@@ -269,7 +270,7 @@ async def test_cited_conflict_after_eight_guesses_still_requires_repair(client, 
         **json.loads(CLEAR),
         "knowledge_boundary_conflicts": [
             *[{"issue": "无依据推测", "evidence": str(i)} for i in range(8)],
-            {"issue": "提前获知姓名", "evidence": stories[2][2].fact_id},
+            {"issue": "提前获知姓名", "evidence": stories[2][2].fact_id, "quote": text, "certain": True},
         ],
     })
     path = await start(client, reader)
@@ -401,3 +402,85 @@ async def test_provider_error_in_stream_exposes_only_safe_reason(client, reader,
     result = await client.get(path)
     assert SECRET not in result.text
     assert result.json()["events"][-1]["reason"] == "quota"
+
+
+@pytest.fixture
+def scene():
+    from app.schemas.reading import ContextStamp, ReadingContext, ReadingFact, StoryPoint
+
+    return ReadingContext(
+        stamp=ContextStamp(revision_id="v1", chapter_revision_id="1", source_epoch=0, state_version=1),
+        point=StoryPoint(project_id="test", chapter_id="one"), verified=True,
+        title="潮汐末班船", edition="测试", tail="潮声退了。林舟把撕成两半的船票压在白瓷杯下。客人问：“还赶船吗？”",
+        facts=[ReadingFact(id="voice", name="林舟", subject_id="lin", field="voice", locked=True,
+                           value="林舟不能发声，用石板写字。", evidence_ids=["page1"])],
+    )
+
+
+async def playback(provider, scene):
+    from app.services.reader_stream import checked_segments
+
+    config = dict(provider="openai", model_id="mock", api_key="test", base_url=None)
+    return [event async for event in checked_segments(provider.generate_stream(), scene, runtime_config=config)]
+
+
+@pytest.mark.parametrize("source", ["writer", "repair", "standalone"])
+async def test_echo_at_writer_and_repair_boundary(scene, provider, source):
+    new = "林舟摇了摇头。"
+    if source == "repair":
+        scene.constraints = ["查清谁是熄灯人"]
+        provider.chunks = ["熄灯人就是渡船人。"]
+        provider.repair = scene.tail + new
+    else:
+        provider.chunks = [scene.tail[:7], scene.tail[7:], "\n" if source == "standalone" else "", new]
+    result = await playback(provider, scene)
+    assert [e.text for e in result if e.text] == [new]
+    assert [e.seq for e in result] == [1, 2, 3]
+
+
+async def test_keep_short_quoted_echo(scene, provider):
+    scene.tail = "“不去了。”"
+    provider.chunks = [scene.tail]
+    assert (await playback(provider, scene))[1].text == scene.tail
+
+
+@pytest.mark.parametrize("certain", [False, True])
+async def test_written_quote_vs_speech(scene, provider, monkeypatch, certain):
+    written = "林舟举起石板，写下三个字。"
+    quote = "“不去了。”"
+    provider.chunks = [written + "\n", quote]
+    responses = iter([CLEAR, json.dumps({**json.loads(CLEAR), "character_conflicts": [
+        {"issue": "开口说话", "evidence": "voice", "quote": quote, "certain": certain}]})])
+
+    async def check(db, request, prompt, **kwargs):
+        provider.checks.append(kwargs.get("instruction", "") + prompt)
+        return next(responses)
+
+    monkeypatch.setattr(continuity_checker_service, "check_prompt", check)
+    result = await playback(provider, scene)
+    assert written in provider.checks[1] and "书写" in provider.checks[1]
+    assert result[2].kind == "unverified" and result[2].text == quote
+    assert not provider.repairs
+
+
+@pytest.mark.parametrize("excerpt", ["林舟放声大喊", "另一个人的话", ""])
+async def test_locate_cited_speech_before_repair(scene, provider, excerpt):
+    provider.chunks = ["林舟放声大喊：“不去了！”"]
+    provider.check = json.dumps({**json.loads(CLEAR), "character_conflicts": [
+        {"issue": "出声", "evidence": "voice", "quote": excerpt, "certain": True}]})
+    provider.repair = provider.chunks[0]
+    result = await playback(provider, scene)
+    if excerpt == "林舟放声大喊":
+        assert len(provider.repairs) == 1 and result[1].kind == "blocked"
+    else:
+        assert not provider.repairs and result[1].kind == "unverified"
+
+
+@pytest.mark.parametrize("code", [402, 429])
+async def test_checker_limit_stops_without_further_calls(scene, provider, code):
+    provider.chunks = ["第一段。\n第二段。"]
+    provider.check = RuntimeError("private")
+    provider.check.status_code = code
+    result = await playback(provider, scene)
+    assert len(provider.checks) == 1 and not provider.repairs
+    assert result[-1].reason == ("quota" if code == 402 else "throttled")
